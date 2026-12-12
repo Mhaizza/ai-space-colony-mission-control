@@ -44,7 +44,31 @@ type LocalAuthLoginProps = {
   onAuthenticated?: () => void;
 };
 
-const defaultOnAuthenticated = () => window.location.reload();
+const defaultOnAuthenticated = () => {
+  const { pathname, search, origin } = window.location;
+  if (pathname !== "/sign-in" && !pathname.startsWith("/sign-in/")) {
+    window.location.reload();
+    return;
+  }
+
+  let destination = "/mission";
+  const requested = new URLSearchParams(search).get("redirect_url");
+  if (requested) {
+    try {
+      const url = new URL(requested, origin);
+      if (
+        url.origin === origin &&
+        url.pathname !== "/sign-in" &&
+        !url.pathname.startsWith("/sign-in/")
+      ) {
+        destination = `${url.pathname}${url.search}${url.hash}`;
+      }
+    } catch {
+      // Malformed redirects use the local Mission landing page.
+    }
+  }
+  window.location.replace(destination);
+};
 
 export function LocalAuthLogin({ onAuthenticated }: LocalAuthLoginProps) {
   const [token, setToken] = useState("");
