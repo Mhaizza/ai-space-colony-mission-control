@@ -12,7 +12,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
+from uuid import UUID, uuid4
 
+from sqlalchemy import update
+from sqlalchemy.orm.attributes import set_committed_value
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -33,6 +36,8 @@ from app.mission.validation import (
     check_exact_head,
     validate_supersession_graph,
 )
+from app.mission.workflow_read_policy import WorkflowReadPolicy
+from app.mission.workflow_read_sync import derive_v2_projection
 from app.mission.workflow_record import parse_workflow_record_from_comment
 from app.models.mc_projection import McProjectionRecord, McQuarantine, McSyncState
 
@@ -136,11 +141,15 @@ class GitHubSyncService:
         registry: PrincipalRegistry,
         config: SyncConfig,
         token_for_redaction: str,
+        workflow_read_policy: WorkflowReadPolicy | None = None,
+        workflow_mission_id: UUID | None = None,
     ) -> None:
         self._client = client
         self._registry = registry
         self._config = config
         self._secrets = [token_for_redaction]
+        self._workflow_policy = workflow_read_policy
+        self._workflow_mission_id = workflow_mission_id
 
     async def run(self, session: AsyncSession) -> SyncResult:
         from app.mission.audit import write_sync_audit  # local: avoid import cycle
@@ -150,6 +159,17 @@ class GitHubSyncService:
         state.status = "running"
         state.last_started_at = started
         state.last_error = None
+        generation = uuid4()
+        state.meta = {
+            **(state.meta or {}),
+            "workflow_v2": {
+                "generation_id": str(generation),
+                "complete": False,
+                "policy_fingerprint": (
+                    self._workflow_policy.fingerprint if self._workflow_policy else None
+                ),
+            },
+        }
         await session.commit()
 
         result = SyncResult(ok=True, partial=False)
@@ -160,6 +180,22 @@ class GitHubSyncService:
             # Reconcile before deriving so tombstoned records drop out of state.
             await self._reconcile(session, reconciler, result)
             await self._derive_workflow_state(session, result)
+            metadata = await derive_v2_projection(
+                session,
+                client=self._client,
+                config=self._config,
+                policy=self._workflow_policy,
+                mission_id=self._workflow_mission_id,
+                generation_id=generation,
+                reconciler=reconciler,
+                result=result,
+            )
+            if not await self._publish_workflow_generation(session, state, generation, metadata):
+                await session.rollback()
+                result.ok, result.partial = False, True
+                result.errors.append("workflow sync generation superseded")
+                result.effective_assignments.clear()
+                return result
             if result.errors:
                 result.partial = True
                 result.ok = False
@@ -185,6 +221,21 @@ class GitHubSyncService:
             result.ok = False
             result.partial = True
             result.errors.append(str(exc))
+            result.effective_assignments = {
+                k: v for k, v in result.effective_assignments.items() if "actor_id" not in v
+            }
+            failure_metadata = {
+                "generation_id": str(generation),
+                "complete": False,
+                "policy_fingerprint": (
+                    self._workflow_policy.fingerprint if self._workflow_policy else None
+                ),
+            }
+            if not await self._publish_workflow_generation(
+                session, state, generation, failure_metadata
+            ):
+                await session.rollback()
+                return result
             state.status = "error"
             state.consecutive_failures += 1
             state.last_error = str(exc)[:2048]
@@ -199,6 +250,32 @@ class GitHubSyncService:
                 secrets=self._secrets,
             )
             return result
+
+    async def _publish_workflow_generation(
+        self,
+        session: AsyncSession,
+        state: McSyncState,
+        generation: UUID,
+        metadata: dict[str, object],
+    ) -> bool:
+        """CAS in the source transaction: an older run never publishes over a newer one."""
+        next_meta = {**(state.meta or {}), "workflow_v2": metadata}
+        statement = (
+            update(McSyncState)
+            .where(
+                col(McSyncState.adapter_key) == "github",
+                col(McSyncState.meta)["workflow_v2"]["generation_id"].as_string()
+                == str(generation),
+            )
+            .values(meta=next_meta)
+            .execution_options(synchronize_session=False)
+        )
+        result = await session.exec(statement)
+        if getattr(result, "rowcount", 0) != 1:
+            return False
+        # SQL already wrote the value; avoid a later unconditional ORM meta UPDATE.
+        set_committed_value(state, "meta", next_meta)
+        return True
 
     async def _get_or_create_state(self, session: AsyncSession) -> McSyncState:
         stmt = select(McSyncState).where(col(McSyncState.adapter_key) == "github")
@@ -286,7 +363,9 @@ class GitHubSyncService:
         result: SyncResult,
         reconciler: PartitionReconciler,
     ) -> None:
-        safe_payload = scrub_mapping(payload, secrets=self._secrets)
+        safe_payload = scrub_mapping(
+            {k: v for k, v in payload.items() if k != "_workflow_v2"}, secrets=self._secrets
+        )
         stmt = select(McProjectionRecord).where(
             col(McProjectionRecord.source_type) == source_type.value,
             col(McProjectionRecord.source_id) == source_id,
@@ -466,6 +545,27 @@ class GitHubSyncService:
             node_id = content.get("id")
             if not isinstance(number, int) or not isinstance(node_id, str):
                 continue
+            if self._workflow_policy is not None and self._workflow_policy.enabled:
+                repository = content.get("repository")
+                name = repository.get("nameWithOwner") if isinstance(repository, dict) else None
+                approved_repos = {f"{self._config.self_owner}/{self._config.self_repo}"}
+                if (
+                    self._config.mission_control_enabled
+                    and self._config.mission_control_owner
+                    and self._config.mission_control_repo
+                ):
+                    approved_repos.add(
+                        f"{self._config.mission_control_owner}/{self._config.mission_control_repo}"
+                    )
+                if not isinstance(name, str):
+                    result.errors.append("workflow v2 project repository metadata missing")
+                    reconciler.mark_partial(
+                        SourceType.GITHUB_PROJECT_ITEM.value, project_state.partition_key
+                    )
+                    continue
+                if name not in approved_repos:
+                    continue
+                owner, repo = name.split("/", 1)
             if typename == "Issue":
                 await self._sync_issue(session, owner, repo, number, node_id, result, reconciler)
             elif typename == "PullRequest":
@@ -924,6 +1024,8 @@ class GitHubSyncService:
             body = payload.get("body")
             if not isinstance(body, str) or "ai-workflow-record:v1" not in body:
                 continue
+            if "ai-workflow-record:v2" in body:
+                continue  # Mixed versions never fall back to v1 authority.
             comment_id = payload.get("id")
             login = (payload.get("user") or {}).get("login")
             parent_number = payload.get("_parent_number")

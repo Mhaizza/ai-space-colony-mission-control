@@ -63,6 +63,11 @@ class PartitionReconciler:
         """Return only partitions whose reads completed fully and successfully."""
         return [state for state in self._partitions.values() if state.complete]
 
+    def scope_complete(self, source_types: frozenset[str]) -> bool:
+        """Require attempted project reads and every requested workflow partition."""
+        states = [s for s in self._partitions.values() if s.source_type in source_types]
+        return bool(states) and all(s.complete for s in states)
+
 
 def select_tombstones[RowT: _TombstoneableRow](
     partition: PartitionState,

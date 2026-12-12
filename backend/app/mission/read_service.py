@@ -11,8 +11,10 @@ derivation is intentionally excluded (Slice 3.5 keeps workflow views minimal).
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import func
 from sqlmodel import col, select
@@ -21,7 +23,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.config import settings
 from app.core.time import utcnow
 from app.mission.types import SourceType
-from app.mission.workflow_record import parse_workflow_record_from_comment
+from app.mission.workflow_read_policy import WorkflowReadPolicy
+from app.mission.workflow_read_projection import validate_v2_projection_annotation
+from app.mission.workflow_record import (
+    parse_workflow_record_from_comment,
+    parse_workflow_record_payload,
+)
 from app.models.mc_projection import McProjectionRecord, McQuarantine, McSyncState
 from app.models.mc_sync_audit import McSyncAudit
 from app.schemas.mission import (
@@ -300,10 +307,12 @@ async def _load_live(
     """Load every non-tombstoned projection row for a source type."""
     return list(
         await session.exec(
-            select(McProjectionRecord).where(
+            select(McProjectionRecord)
+            .where(
                 col(McProjectionRecord.source_type) == source_type.value,
                 col(McProjectionRecord.tombstoned).is_(False),
             )
+            .execution_options(populate_existing=True)
         )
     )
 
@@ -320,7 +329,12 @@ def _state_by_number(rows: list[McProjectionRecord]) -> dict[int, str | None]:
     return mapping
 
 
-def _workflow_record_summary(row: McProjectionRecord) -> MissionWorkflowRecordSummary:
+def _workflow_record_summary(
+    row: McProjectionRecord,
+    *,
+    workflow_read_policy: WorkflowReadPolicy | None = None,
+    v2_state: dict[str, object] | None = None,
+) -> MissionWorkflowRecordSummary:
     """Parse one projected comment into a minimal workflow-record view."""
     payload = row.payload or {}
     body = payload.get("body")
@@ -328,6 +342,25 @@ def _workflow_record_summary(row: McProjectionRecord) -> MissionWorkflowRecordSu
     author = user.get("login") if isinstance(user, dict) else None
     parsed = parse_workflow_record_from_comment(body if isinstance(body, str) else "")
     record = parsed.record
+    parsed_ok = parsed.ok
+    if isinstance(body, str) and "ai-workflow-record:v2" in body:
+        record, parsed_ok = None, False
+        try:
+            if (
+                workflow_read_policy
+                and v2_state
+                and validate_v2_projection_annotation(
+                    payload,
+                    policy=workflow_read_policy,
+                    scope_complete=v2_state.get("complete") is True,
+                    generation_id=UUID(str(v2_state.get("generation_id"))),
+                )
+            ):
+                event = payload["_workflow_v2"]["event"]
+                verified = parse_workflow_record_payload(json.dumps(event["record"]))
+                record, parsed_ok = verified.record, verified.ok
+        except (KeyError, TypeError, ValueError):
+            pass
     return MissionWorkflowRecordSummary(
         comment_source_id=row.source_id,
         card=record.card if record is not None else None,
@@ -337,7 +370,7 @@ def _workflow_record_summary(row: McProjectionRecord) -> MissionWorkflowRecordSu
         author=author if isinstance(author, str) else None,
         url=row.source_url,
         updated_at=row.source_updated_at,
-        parsed_ok=parsed.ok,
+        parsed_ok=parsed_ok,
     )
 
 
@@ -346,8 +379,10 @@ async def get_workflow_summary(
     *,
     card_limit: int = DEFAULT_CARD_LIMIT,
     record_limit: int = DEFAULT_RECORD_LIMIT,
+    workflow_read_policy: WorkflowReadPolicy | None = None,
 ) -> MissionWorkflowSummary:
     """Materialize the minimal cards + workflow-record roll-up (v0.1)."""
+    before = await _workflow_v2_state(session) if workflow_read_policy is not None else None
     items = await _load_live(session, SourceType.GITHUB_PROJECT_ITEM)
     issues = await _load_live(session, SourceType.GITHUB_ISSUE)
     pulls = await _load_live(session, SourceType.GITHUB_PULL_REQUEST)
@@ -367,13 +402,30 @@ async def get_workflow_summary(
     record_rows = [
         row
         for row in comments
-        if isinstance(row.payload.get("body"), str) and WORKFLOW_MARKER in row.payload["body"]
+        if isinstance(row.payload.get("body"), str)
+        and (
+            WORKFLOW_MARKER in row.payload["body"] or "ai-workflow-record:v2" in row.payload["body"]
+        )
     ]
     record_rows.sort(
         key=lambda row: (row.source_updated_at or datetime.min),
         reverse=True,
     )
-    records = [_workflow_record_summary(row) for row in record_rows[:record_limit]]
+    after = await _workflow_v2_state(session) if workflow_read_policy is not None else None
+    v2_state = (
+        before
+        if (
+            before == after
+            and before
+            and workflow_read_policy
+            and before.get("policy_fingerprint") == workflow_read_policy.fingerprint
+        )
+        else None
+    )
+    records = [
+        _workflow_record_summary(row, workflow_read_policy=workflow_read_policy, v2_state=v2_state)
+        for row in record_rows[:record_limit]
+    ]
 
     return MissionWorkflowSummary(
         cards_total=len(cards),
@@ -389,6 +441,7 @@ async def get_overview(
     quarantine_limit: int = DEFAULT_QUARANTINE_LIMIT,
     card_limit: int = DEFAULT_CARD_LIMIT,
     record_limit: int = DEFAULT_RECORD_LIMIT,
+    workflow_read_policy: WorkflowReadPolicy | None = None,
 ) -> MissionOverview:
     """Compose the full read-only Mission Control dashboard snapshot."""
     return MissionOverview(
@@ -401,5 +454,18 @@ async def get_overview(
             session,
             card_limit=card_limit,
             record_limit=record_limit,
+            workflow_read_policy=workflow_read_policy,
         ),
     )
+
+
+async def _workflow_v2_state(session: AsyncSession) -> dict[str, object] | None:
+    row = (
+        await session.exec(
+            select(McSyncState)
+            .where(col(McSyncState.adapter_key) == "github")
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    state = (row.meta or {}).get("workflow_v2") if row else None
+    return dict(state) if isinstance(state, dict) else None
