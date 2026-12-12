@@ -24,6 +24,7 @@ from app.models.mc_approval import (
 )
 from app.models.mc_projection import McProjectionRecord, McQuarantine, McSyncState
 from app.models.mc_sync_audit import McSyncAudit
+from app.models.mc_workflow_identity import McWorkflowRunGrant
 from app.models.organization_board_access import OrganizationBoardAccess
 from app.models.organization_invite_board_access import OrganizationInviteBoardAccess
 from app.models.organization_invites import OrganizationInvite
@@ -69,6 +70,7 @@ __all__ = [
     "McQuarantine",
     "McSyncState",
     "McSyncAudit",
+    "McWorkflowRunGrant",
     "SkillPack",
     "Organization",
     "BoardTaskCustomField",
