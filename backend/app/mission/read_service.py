@@ -21,7 +21,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.core.config import settings
 from app.core.time import utcnow
 from app.mission.types import SourceType
-from app.mission.workflow_record import parse_workflow_record_from_comment
+from app.mission.workflow_record import (
+    has_workflow_record_marker,
+    parse_workflow_record_from_comment,
+)
 from app.models.mc_projection import McProjectionRecord, McQuarantine, McSyncState
 from app.models.mc_sync_audit import McSyncAudit
 from app.schemas.mission import (
@@ -42,8 +45,6 @@ from app.schemas.mission import (
     MissionWorkflowRecordSummary,
     MissionWorkflowSummary,
 )
-
-WORKFLOW_MARKER = "ai-workflow-record:v1"
 
 DEFAULT_QUARANTINE_LIMIT = 50
 DEFAULT_CARD_LIMIT = 100
@@ -367,7 +368,8 @@ async def get_workflow_summary(
     record_rows = [
         row
         for row in comments
-        if isinstance(row.payload.get("body"), str) and WORKFLOW_MARKER in row.payload["body"]
+        if isinstance(row.payload.get("body"), str)
+        and has_workflow_record_marker(row.payload["body"])
     ]
     record_rows.sort(
         key=lambda row: (row.source_updated_at or datetime.min),

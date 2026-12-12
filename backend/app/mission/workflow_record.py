@@ -26,6 +26,12 @@ from app.mission.types import (
 
 FULL_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 MARKER_PATTERN = re.compile(r"<!--\s*ai-workflow-record:v1\b([\s\S]*?)-->", re.MULTILINE)
+MARKER_START_PATTERN = re.compile(r"<!--\s*ai-workflow-record:v1\b")
+
+
+def has_workflow_record_marker(comment_body: str) -> bool:
+    """Detect machine-record intent, including an unclosed marker, but not prose mentions."""
+    return MARKER_START_PATTERN.search(comment_body) is not None
 
 
 @dataclass(frozen=True, slots=True)
