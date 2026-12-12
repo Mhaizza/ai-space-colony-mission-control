@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Final, Protocol
 
@@ -24,6 +26,16 @@ ALLOWED_REST_PREFIXES: Final[tuple[str, ...]] = (
 )
 
 FORBIDDEN_METHODS: Final[frozenset[str]] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+# Transport-level retry. A keep-alive connection GitHub closes while idle
+# surfaces on reuse as httpx.RemoteProtocolError ("Server disconnected without
+# sending a response.") and would otherwise abort a whole sync run. Retrying is
+# safe for every request this client makes: REST is GET-only, and the GraphQL
+# POST is guarded read-only by _MUTATION_OP_RE, so replaying it has no effect
+# beyond re-reading. HTTP status codes are never retried here -- 403/429 and
+# friends belong to the caller's partial-read handling.
+DEFAULT_MAX_RETRIES: Final[int] = 2
+DEFAULT_RETRY_BACKOFF_SECONDS: Final[float] = 0.5
 
 
 class GitHubTransport(Protocol):
@@ -58,8 +70,16 @@ class GitHubReadClient:
         transport: httpx.AsyncClient | None = None,
         api_base: str = GITHUB_API_BASE,
         graphql_url: str = GITHUB_GRAPHQL_URL,
+        max_retries: int = DEFAULT_MAX_RETRIES,
+        retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        if max_retries < 0:
+            raise ValueError("max_retries must be non-negative")
         self._token = token
+        self._max_retries = max_retries
+        self._retry_backoff_seconds = retry_backoff_seconds
+        self._sleep = sleep
         self._owns_transport = transport is None
         self._transport = transport or httpx.AsyncClient(
             base_url=api_base,
@@ -91,11 +111,10 @@ class GitHubReadClient:
             raise ValueError("REST path must start with '/'")
         if not any(path == p or path.startswith(p) for p in ALLOWED_REST_PREFIXES):
             raise ValueError(f"REST path not on read allowlist: {path}")
-        response = await self._transport.request(
+        response = await self._request_with_retry(
             "GET",
             path if self._owns_transport else f"{self._api_base}{path}",
             params=params,
-            headers=self._default_headers(),
         )
         return self._wrap(response)
 
@@ -103,13 +122,44 @@ class GitHubReadClient:
         # GraphQL endpoint is POST but queries must be read-only (no mutation operation).
         if _MUTATION_OP_RE.search(query) is not None:
             raise ValueError("GitHub GraphQL mutations are forbidden")
-        response = await self._transport.request(
+        response = await self._request_with_retry(
             "POST",
             self._graphql_url if not self._owns_transport else "/graphql",
             json={"query": query, "variables": variables or {}},
-            headers=self._default_headers(),
         )
         return self._wrap(response)
+
+    async def _request_with_retry(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, str | int] | None = None,
+        json: Any = None,
+    ) -> httpx.Response:
+        """Issue a request, retrying transport faults with linear backoff.
+
+        Only httpx.TransportError (connection resets, stale keep-alive drops,
+        socket timeouts) is retried. Anything else -- including every HTTP
+        status -- is returned or raised unchanged, and an exhausted retry
+        budget re-raises the original error so the sync state still fails
+        closed.
+        """
+        attempt = 0
+        while True:
+            try:
+                return await self._transport.request(
+                    method,
+                    url,
+                    params=params,
+                    json=json,
+                    headers=self._default_headers(),
+                )
+            except httpx.TransportError:
+                if attempt >= self._max_retries:
+                    raise
+                await self._sleep(self._retry_backoff_seconds * (attempt + 1))
+                attempt += 1
 
     def _wrap(self, response: httpx.Response) -> GitHubResponse:
         try:
