@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -23,6 +24,11 @@ from app.mission.types import (
     SourceType,
 )
 from app.models.mc_projection import McProjectionRecord
+
+
+async def _no_sleep(_seconds: float) -> None:
+    """Collapse retry backoff so tests stay fast."""
+    return None
 
 
 @pytest.mark.asyncio
@@ -183,3 +189,86 @@ async def test_partial_read_does_not_infer_deletion(monkeypatch: pytest.MonkeyPa
     # but there it's an unrelated int counter, not the projection's bool flag.)
     projection_rows = [obj for obj in session.added if isinstance(obj, McProjectionRecord)]
     assert all(row.tombstoned is False for row in projection_rows)
+
+
+class _FlakyTransport:
+    """Transport stub that raises a scripted sequence before responding."""
+
+    def __init__(self, failures: list[Exception], response: httpx.Response) -> None:
+        self._failures = list(failures)
+        self._response = response
+        self.calls = 0
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        self.calls += 1
+        if self._failures:
+            raise self._failures.pop(0)
+        return self._response
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _ok_response(status_code: int = 200) -> httpx.Response:
+    return httpx.Response(
+        status_code,
+        json={"ok": True},
+        request=httpx.Request("GET", "https://api.github.com/rate_limit"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_rest_get_retries_after_server_disconnect() -> None:
+    """A stale keep-alive drop mid-sync must not surface as a sync failure."""
+    transport = _FlakyTransport(
+        [httpx.RemoteProtocolError("Server disconnected without sending a response.")],
+        _ok_response(),
+    )
+    client = GitHubReadClient(token="test-token", transport=transport, sleep=_no_sleep)
+
+    result = await client.rest_get("/rate_limit")
+
+    assert result.status_code == 200
+    assert transport.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_graphql_retries_after_server_disconnect() -> None:
+    """The GraphQL POST is guarded read-only, so replaying it is safe."""
+    transport = _FlakyTransport(
+        [httpx.RemoteProtocolError("Server disconnected without sending a response.")],
+        _ok_response(),
+    )
+    client = GitHubReadClient(token="test-token", transport=transport, sleep=_no_sleep)
+
+    result = await client.graphql("query { viewer { login } }")
+
+    assert result.status_code == 200
+    assert transport.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_transport_error_reraised_after_retries_exhausted() -> None:
+    """Fail closed: an unrecoverable transport fault still reaches the sync state."""
+    boom = httpx.ConnectError("connection refused")
+    transport = _FlakyTransport([boom, boom, boom, boom], _ok_response())
+    client = GitHubReadClient(
+        token="test-token", transport=transport, max_retries=2, sleep=_no_sleep
+    )
+
+    with pytest.raises(httpx.ConnectError):
+        await client.rest_get("/rate_limit")
+
+    assert transport.calls == 3  # initial attempt + 2 retries
+
+
+@pytest.mark.asyncio
+async def test_http_status_errors_are_not_retried() -> None:
+    """403/429 handling belongs to sync's partial-read logic, not the transport."""
+    transport = _FlakyTransport([], _ok_response(403))
+    client = GitHubReadClient(token="test-token", transport=transport, sleep=_no_sleep)
+
+    result = await client.rest_get("/rate_limit")
+
+    assert result.status_code == 403
+    assert transport.calls == 1
