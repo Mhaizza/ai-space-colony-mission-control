@@ -2,12 +2,10 @@
 
 ## ขอบเขตและสถานะ
 
-วันที่ 2026-09-12 บอสอนุมัติ [แผน Checkpoint D](2026-09-12-slice-5b-checkpoint-d-change-decision-ux.md) พร้อม implementation/tests รวม test กรณี acknowledged decision ID ไม่ตรงกับ GET โดยยังห้าม commit, push หรือเปิด PR
+วันที่ 2026-09-12 บอสอนุมัติ [แผน Checkpoint D](2026-09-12-slice-5b-checkpoint-d-change-decision-ux.md) พร้อม implementation/tests รวม test กรณี acknowledged decision ID ไม่ตรงกับ GET งานนี้อยู่ใน commit `f5fb9b8` แล้ว ส่วนบันทึกด้านล่างเป็นผลของรอบนั้น
 
-- Worktree: `C:\Users\Mhaiz\Projects\ai-space-colony-mission-control-checkpoint-d`
 - Branch: `codex/slice-5b-checkpoint-d-implementation`
 - Baseline HEAD: `5492afaf9655a8634dd4c69e30d8839f7fa4519b` รวม PR #29
-- งานยังเป็น tracked modifications และ untracked files ผู้ตรวจต้องอ่านทั้งสองส่วน
 - ไม่มี backend/API/generated client/dependency/migration/legacy Board/auth provider changes และไม่มี create approval หรือ supersede request
 
 ## พฤติกรรมที่ implement
@@ -47,7 +45,7 @@ Tests เพิ่มเติมครอบคลุม supersede shared lock,
 
 Browser scenarios: desktop/mobile เปิด initial approve, cancel change dialog ด้วย Escape, supersede ค่า approve พร้อมเหตุผลใหม่, supersede อีกครั้งใช้ successor ID และ key ใหม่ แล้ว rejected terminal ต้องไม่มี Change decision รวม regression initial approve/reject ของ C ไฟล์ spec เดิมยังได้รับ strict hydration guard จาก C
 
-ภาพ dialog desktop/mobile ถูกตรวจด้วยสายตาและย้ายออกจาก repository ไปเก็บที่ `C:\Users\Mhaiz\.codex\visualizations\2026\09\11\01a08f45-ee3a-7ad1-9a40-48629da434f3\checkpoint-d` ชื่อ `checkpoint-d-change-1440.png` และ `checkpoint-d-change-390.png` ไม่ใช่ข้อมูลจริง ไม่มี real approval mutation ระหว่างทดสอบ
+ภาพ dialog desktop/mobile ถูกตรวจด้วยสายตาและเก็บไว้นอก repository บนเครื่องผู้พัฒนา (ไม่ได้ commit) และ follow-up T1 ลบคำสั่ง `cy.screenshot` ออกจาก e2e แล้ว ไม่ใช่ข้อมูลจริง ไม่มี real approval mutation ระหว่างทดสอบ
 
 Backend ไม่ได้เปลี่ยนและไม่ได้รัน backend suite ซ้ำในงาน D นี้ ไม่อ้างว่า `make check` หรือ GitHub CI/CodeQL ผ่านสำหรับ uncommitted implementation นี้
 
@@ -68,3 +66,14 @@ Backend ไม่ได้เปลี่ยนและไม่ได้รั
 - `npx prettier --check src/components/mission/governance/useMissionDecision.test.tsx`: PASS หลังจัด formatting
 - `git diff --check`: PASS ไม่มี whitespace errors; มีคำเตือน LF/CRLF จาก Git config
 - รอบ follow-up นี้แก้เฉพาะ controller test และเอกสาร validation ไม่รัน build/Cypress/backend ซ้ำ ผลส่วนเหล่านั้นในตารางก่อนหน้าเป็นหลักฐานจากรอบ implementation เดิม ไม่มีการ commit/push/เปิด PR
+
+### Follow-up T1 (2026-12-13)
+
+แก้จุดเก็บงานจากรีวิวรอบหลัง:
+
+- 404 `decision_not_found` แสดง "Your earlier decision is no longer available. Refresh the request before changing it." แยกจาก `approval_request_not_found` ที่คงข้อความเดิม
+- ถ้า `can_decide` เป็น false หรือสถานะไม่ใช่ pending ขณะ dialog เปิด จะบล็อก Confirm และแสดง alert ให้ปิด dialog, refresh แล้วเปิดใหม่ แบบเดียวกับกรณี decision ID เปลี่ยน
+- เพิ่ม tests: 404 ทั้งสอง code (controller), สิทธิ์และ terminal ระหว่าง Change decision dialog, late supersede response บน Mission อื่น, และ terminal ต้องไม่มีปุ่ม Change decision (integration)
+- ลบ `cy.screenshot` ออกจาก e2e และลบ path เครื่องออกจากเอกสาร
+
+ผลรันบน cloud (Node 22, `npm ci`): `npm run test -- --maxWorkers=2` PASS 222 tests / 34 files, `npm run lint` PASS, `npx tsc -p tsconfig.json --noEmit` PASS, Prettier PASS บนไฟล์ที่แก้, `npm run build` (local auth) PASS ยังไม่ได้รัน Cypress เพราะดาวน์โหลดตัวโปรแกรมไม่ได้ และยังไม่ใช่ผล CI

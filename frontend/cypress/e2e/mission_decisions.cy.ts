@@ -201,7 +201,6 @@ describe("Mission decisions — mocked API", () => {
       cy.then(() => expect(writes).to.eq(1));
       cy.contains("button", "Change decision").click();
       cy.get("textarea").type("Updated reason");
-      cy.screenshot(`checkpoint-d-change-${width}`, { capture: "viewport" });
       cy.contains("button", "Confirm approve").click();
       cy.wait("@supersede")
         .its("request.body.supersedes_decision_id")

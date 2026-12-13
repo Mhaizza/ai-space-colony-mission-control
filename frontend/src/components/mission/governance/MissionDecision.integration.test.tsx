@@ -343,6 +343,92 @@ describe("Mission decision UI with real query hooks", () => {
     ).toHaveLength(0);
   });
 
+  it.each([
+    ["permission is removed", { can_decide: false }],
+    ["the request becomes terminal", { status: "approved" }],
+  ])(
+    "blocks an open change-decision draft and asks to reload when %s",
+    async (_case, change) => {
+      detail = {
+        ...baseDetail,
+        current_principal_decision: {
+          decision_id: "prior",
+          decision: "approve",
+          reason: "old reason",
+          created_at: baseDetail.created_at,
+        },
+      };
+      mount();
+      await selectRequest();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Change decision" }),
+      );
+      detail = { ...detail, ...change };
+      await act(async () => {
+        await client.refetchQueries({ type: "active" });
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Confirm approve" }),
+        ).toBeDisabled(),
+      );
+      expect(
+        within(screen.getByRole("dialog")).getByRole("alert"),
+      ).toHaveTextContent(
+        "Your permission or this request's status has changed. Close this dialog, refresh details, and open it again.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Confirm approve" }));
+      expect(
+        fetchMock.mock.calls.filter((call) => call[1]?.method === "POST"),
+      ).toHaveLength(0);
+    },
+  );
+
+  it("does not show a late supersede result on a different Mission", async () => {
+    detail = {
+      ...baseDetail,
+      current_principal_decision: {
+        decision_id: "prior",
+        decision: "approve",
+        reason: null,
+        created_at: baseDetail.created_at,
+      },
+    };
+    let complete!: (response: Response) => void;
+    let body = "";
+    fetchMock.mockImplementation((input, init) => {
+      if (init?.method !== "POST") return serve(input, init);
+      body = String(init.body);
+      return new Promise<Response>((resolve) => {
+        complete = resolve;
+      });
+    });
+    mount();
+    await selectRequest();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change decision" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Confirm approve" }));
+    await waitFor(() => expect(complete).toBeDefined());
+    fireEvent.click(screen.getByText("Open Beta"));
+    await selectRequest();
+    await act(async () => {
+      complete(
+        await serve("http://localhost/request-a/supersede", {
+          method: "POST",
+          body,
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId("approval-detail")).getByText("request-b"),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("Decision recorded.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("opens confirmation without POST, sends once on confirmation and retains backend detail", async () => {
     mount();
     await selectRequest();
@@ -368,11 +454,23 @@ describe("Mission decision UI with real query hooks", () => {
   it.each(["approved", "rejected", "expired", "superseded"])(
     "never offers decisions for %s even if can_decide is true",
     async (status) => {
-      detail = { ...detail, status };
+      detail = {
+        ...detail,
+        status,
+        current_principal_decision: {
+          decision_id: "prior",
+          decision: "approve",
+          reason: null,
+          created_at: detail.created_at,
+        },
+      };
       mount();
       await selectRequest();
       expect(
         screen.queryByRole("button", { name: "Approve" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Change decision" }),
       ).not.toBeInTheDocument();
     },
   );

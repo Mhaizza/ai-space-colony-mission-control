@@ -771,6 +771,46 @@ describe("Decision reconciliation", () => {
     ).toHaveLength(1);
   });
 
+  it.each([
+    [
+      "decision_not_found",
+      "Your earlier decision is no longer available. Refresh the request before changing it.",
+    ],
+    [
+      "approval_request_not_found",
+      "This approval request is no longer available.",
+    ],
+  ])(
+    "maps a 404 %s supersede rejection to its own message",
+    async (code, message) => {
+      const { result } = setup();
+      act(() => {
+        client.setQueryData(detailKey(target.requestId), {
+          status: 200,
+          data: {
+            ...detail,
+            current_principal_decision: {
+              decision_id: "prior",
+              decision: "approve",
+              reason: null,
+              created_at: detail.created_at,
+            },
+          },
+        });
+      });
+      fetchMock.mockResolvedValueOnce(
+        response({ detail: { code, message: "raw-diagnostics" } }, 404),
+      );
+      await act(async () => {
+        await result.current.confirm(target, "reject", "", "prior");
+      });
+      expect(result.current.operation(target.requestId)).toMatchObject({
+        phase: "rejected",
+        message,
+      });
+    },
+  );
+
   it("does not turn a known conflict into a new-key retry or expose its raw error message", async () => {
     const { result } = setup();
     fetchMock.mockResolvedValueOnce(

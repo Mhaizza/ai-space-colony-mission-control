@@ -73,6 +73,8 @@ function rejectionMessage(error: ApiError): string {
     return "This submission conflicts with an earlier attempt. Refresh the request before continuing.";
   if (error.status === 401 || error.status === 403)
     return "Your sign-in or permission has changed. Refresh the request before deciding.";
+  if (error.status === 404 && code === "decision_not_found")
+    return "Your earlier decision is no longer available. Refresh the request before changing it.";
   if (error.status === 404)
     return "This approval request is no longer available.";
   if (error.status === 409)
@@ -361,7 +363,7 @@ export function useMissionDecision() {
         : mutation.mutateAsync({
             requestId: operation.target.requestId,
             data: operation.data,
-            headers: { "Idempotency-Key": operation.key },
+            headers,
           }));
       if (!sameSession()) return;
       if (

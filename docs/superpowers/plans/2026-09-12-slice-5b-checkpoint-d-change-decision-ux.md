@@ -2,12 +2,12 @@
 
 ## สถานะและ baseline
 
-อัปเดต 2026-09-12: Claude รายงานผล plan review เป็น PASS ไม่มี blocking findings และบอสอนุมัติแผนพร้อม implementation/tests รวมกรณี acknowledged ID ไม่ตรงกับ GET แล้ว งานดำเนินการบน `codex/slice-5b-checkpoint-d-implementation` โดยยังห้าม commit, push หรือเปิด PR ข้อความเกี่ยวกับการรออนุมัติด้านล่างเป็นประวัติรอบวางแผน ไม่ใช่สถานะปัจจุบัน
+อัปเดต 2026-09-12: Claude รายงานผล plan review เป็น PASS ไม่มี blocking findings และบอสอนุมัติแผนพร้อม implementation/tests รวมกรณี acknowledged ID ไม่ตรงกับ GET แล้ว งาน implementation อยู่ใน commit `f5fb9b8` บน `codex/slice-5b-checkpoint-d-implementation` แล้ว ข้อความเกี่ยวกับการรออนุมัติด้านล่างเป็นประวัติรอบวางแผน ไม่ใช่สถานะปัจจุบัน
+
+อัปเดต 2026-12-13: รีวิวรอบหลังพบจุดเก็บงาน 4 จุด (ข้อความ 404 `decision_not_found`, ข้อความให้โหลดใหม่เมื่อสิทธิ์หรือสถานะเปลี่ยนขณะ dialog เปิด, `cy.screenshot` ที่ค้างใน e2e และเอกสารที่มี path เครื่อง) แก้ใน follow-up T1 ดู [validation](2026-09-12-slice-5b-checkpoint-d-validation.md) การ push, เปิด Draft PR และ merge ยังต้องได้อนุมัติจากบอสแยกทีละขั้น
 
 - Baseline: `main @ 5492afaf9655a8634dd4c69e30d8839f7fa4519b` รวม PR #29 แล้ว
-- Worktree: `C:\Users\Mhaiz\Projects\ai-space-colony-mission-control-checkpoint-d`
 - Branch: `codex/slice-5b-checkpoint-d-plan`
-- เป็น Git worktree แยกไฟล์ทำงาน แต่ใช้ Git metadata ร่วมกับ clone Checkpoint C ไม่ใช่ independent clone
 - CodeQL หลัง merge ของ baseline ผ่านแล้ว: run `34659595317`
 - เอกสารหลัก: [Mission Operations UX](../specs/2026-08-18-slice-5b-mission-operations-ux-design.md)
 - งานก่อนหน้า: [Checkpoint C plan](2026-09-11-slice-5b-checkpoint-c-human-decision-ux.md) และ [validation](2026-09-11-slice-5b-checkpoint-c-validation.md)

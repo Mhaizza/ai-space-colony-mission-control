@@ -114,6 +114,8 @@ export function ApprovalDetailPane({
     !!choice &&
     (prior?.decision_id ?? null) !==
       (detail.current_principal_decision?.decision_id ?? null);
+  const draftNoLongerAllowed =
+    !!choice && (!detail.can_decide || detail.status !== "pending");
 
   return (
     <article
@@ -402,9 +404,11 @@ export function ApprovalDetailPane({
           errorMessage={
             draftChanged
               ? "The current decision has changed. Close this dialog, refresh details, and open it again."
-              : operation?.phase === "rejected"
-                ? operation.message
-                : undefined
+              : draftNoLongerAllowed
+                ? "Your permission or this request's status has changed. Close this dialog, refresh details, and open it again."
+                : operation?.phase === "rejected"
+                  ? operation.message
+                  : undefined
           }
           canConfirm={canConfirm}
           onClose={() => setChoice(null)}
