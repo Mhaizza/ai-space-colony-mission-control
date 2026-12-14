@@ -62,6 +62,15 @@ describe("/dashboard - mobile sidebar", () => {
     }).as("boardGroupsList");
   }
 
+  // Cypress 16's default visibility check (Element.checkVisibility) treats an
+  // element moved off-screen with a CSS transform as visible. The closed mobile
+  // sidebar is hidden by -translate-x-full, so assert its position instead.
+  function expectSidebarOffscreen() {
+    cy.get("aside").should(($aside) => {
+      expect($aside[0].getBoundingClientRect().right).to.be.at.most(0);
+    });
+  }
+
   function visitDashboardAuthenticated() {
     stubDashboardApis();
     cy.loginWithLocalAuth();
@@ -83,7 +92,7 @@ describe("/dashboard - mobile sidebar", () => {
 
     cy.get('[aria-label="Toggle navigation"]').should("be.visible");
     cy.get("[data-sidebar]").should("have.attr", "data-sidebar", "closed");
-    cy.get("aside").should("not.be.visible");
+    expectSidebarOffscreen();
   });
 
   it("desktop: hamburger button hidden and sidebar always visible", () => {
@@ -117,7 +126,7 @@ describe("/dashboard - mobile sidebar", () => {
     cy.get('[data-cy="sidebar-backdrop"]').click({ force: true });
 
     cy.get("[data-sidebar]").should("have.attr", "data-sidebar", "closed");
-    cy.get("aside").should("not.be.visible");
+    expectSidebarOffscreen();
   });
 
   it("mobile: clicking a nav link closes sidebar", () => {
@@ -150,6 +159,6 @@ describe("/dashboard - mobile sidebar", () => {
     cy.get("body").type("{esc}");
 
     cy.get("[data-sidebar]").should("have.attr", "data-sidebar", "closed");
-    cy.get("aside").should("not.be.visible");
+    expectSidebarOffscreen();
   });
 });
