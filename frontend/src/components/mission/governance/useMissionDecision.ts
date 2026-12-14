@@ -74,6 +74,9 @@ export function listContainsDecisionTarget(
   );
 }
 
+// Upper bound on list pages read while looking for the target (200 rows each).
+const MAX_LIST_PAGES = 25;
+
 class SessionChanged extends Error {}
 
 function rejectionMessage(error: ApiError): string {
@@ -334,18 +337,41 @@ export function useMissionDecision() {
           retry: false,
           staleTime: 0,
           queryFn: async ({ signal }) => {
-            if (!sameSession()) throw new SessionChanged();
+            const readPage = async (offset: number) => {
+              if (!sameSession()) throw new SessionChanged();
+              const page = await readList(
+                offset ? { ...params, offset } : params,
+                { signal, headers: { Authorization: `Bearer ${token}` } },
+              );
+              if (!sameSession()) throw new SessionChanged();
+              if (page.status !== 200 || !Array.isArray(page.data?.items))
+                throw new Error("Invalid list response");
+              return page.data;
+            };
             const result = await readList(params, {
               signal,
               headers: { Authorization: `Bearer ${token}` },
             });
             if (!sameSession()) throw new SessionChanged();
-            if (
-              result.status !== 200 ||
-              !Array.isArray(result.data?.items) ||
-              !listContainsDecisionTarget(result.data.items, operation.target)
-            )
+            if (result.status !== 200 || !Array.isArray(result.data?.items))
               throw new Error("Invalid list response");
+            // Only the first page is cached; later pages are read just to find an older target.
+            let page = result.data;
+            let seen = page.items.length;
+            for (
+              let pages = 1;
+              !listContainsDecisionTarget(page.items, operation.target);
+              pages++
+            ) {
+              if (
+                !page.items.length ||
+                seen >= page.total ||
+                pages >= MAX_LIST_PAGES
+              )
+                throw new Error("Decision target missing from list");
+              page = await readPage(seen);
+              seen += page.items.length;
+            }
             return result;
           },
         }),

@@ -326,6 +326,64 @@ describe("Mission decision intent", () => {
     },
   );
 
+  it.each([
+    ["finds the target on a later page", true],
+    ["fails when no page holds the target", false],
+  ])(
+    "%s before treating the list refresh as reconciled",
+    async (_label, found) => {
+      const { result } = setup();
+      seedPrior();
+      const others = Array.from({ length: 200 }, (_, i) => ({
+        ...listItem,
+        request_id: `request-newer-${i}`,
+      }));
+      const later = found
+        ? [{ ...listItem }]
+        : [{ ...listItem, request_id: "request-older" }];
+      fetchMock.mockImplementation((input, init) => {
+        if (init?.method !== "POST" && !String(input).includes("request-a")) {
+          const offset = new URL(String(input)).searchParams.get("offset");
+          const items = offset === "200" ? later : others;
+          return Promise.resolve(
+            response({
+              items,
+              total: 201,
+              limit: 200,
+              offset: Number(offset ?? 0),
+            }),
+          );
+        }
+        return successfulFetch(input, init);
+      });
+      await act(async () => {
+        await result.current.confirm(target, "reject", "", "prior");
+      });
+      const listReads = fetchMock.mock.calls.filter(
+        (call) =>
+          call[1]?.method !== "POST" && !String(call[0]).includes("request-a"),
+      );
+      expect(listReads).toHaveLength(2);
+      expect(new URL(String(listReads[1][0])).searchParams.get("offset")).toBe(
+        "200",
+      );
+      expect(result.current.operation(target.requestId)?.refreshFailed).toBe(
+        !found,
+      );
+      expect(result.current.canDecide(target, serverDecisionId)).toBe(found);
+      if (found)
+        expect(
+          client.getQueryData(
+            listKey({
+              mission_source_repo: "acme/alpha",
+              mission_card_kind: "issue",
+              mission_card_number: 42,
+            }),
+          ),
+        ).toMatchObject({ data: { offset: 0, total: 201 } });
+    },
+  );
+
   it.each(["approved", "rejected", "expired", "superseded"])(
     "blocks new supersede on terminal %s",
     async (status) => {
