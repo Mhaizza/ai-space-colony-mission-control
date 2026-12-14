@@ -7,7 +7,10 @@ import {
   getGetApprovalDetailApiV1MissionApprovalsRequestIdGetQueryKey as detailKey,
   getListApprovalsApiV1MissionApprovalsGetQueryKey as listKey,
 } from "@/api/generated/mission-approvals/mission-approvals";
-import type { ApprovalDetailResponse } from "@/api/generated/model";
+import type {
+  ApprovalDetailResponse,
+  ApprovalListItem,
+} from "@/api/generated/model";
 import { useMissionDecision } from "./useMissionDecision";
 
 const auth = vi.hoisted(() => ({
@@ -66,6 +69,21 @@ const detail: ApprovalDetailResponse = {
   can_decide: true,
   current_principal_decision: null,
 };
+const listItem: ApprovalListItem = {
+  request_id: target.requestId,
+  status: "pending",
+  mission_source_repo: target.card.source_repo,
+  mission_card_kind: "issue",
+  mission_card_number: 42,
+  action_key: "deploy",
+  policy_key: "p",
+  policy_version: 1,
+  created_at: "2026-09-11T00:00:00Z",
+  expires_at: null,
+};
+function listPage(items: ApprovalListItem[]) {
+  return { items, total: items.length, limit: 200, offset: 0 };
+}
 function response(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -128,7 +146,7 @@ function successfulFetch(input: string | URL | Request, init?: RequestInit) {
               created_at: "2026-09-11T00:00:00Z",
             },
           }
-        : { items: [], total: 0, limit: 200, offset: 0 },
+        : listPage([listItem]),
     ),
   );
 }
@@ -254,6 +272,53 @@ describe("Mission decision intent", () => {
       await act(async () => {
         await result.current.refresh(target.requestId);
       });
+      expect(result.current.canDecide(target, serverDecisionId)).toBe(true);
+      expect(
+        fetchMock.mock.calls.filter((call) => call[1]?.method === "POST"),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["an empty list", []],
+    ["only other requests", [{ ...listItem, request_id: "request-other" }]],
+    [
+      "the request under another Mission",
+      [{ ...listItem, mission_source_repo: "acme/other" }],
+    ],
+    [
+      "the request under another card number",
+      [{ ...listItem, mission_card_number: 7 }],
+    ],
+    [
+      "the request under another card kind",
+      [{ ...listItem, mission_card_kind: "pull_request" }],
+    ],
+  ] as [string, ApprovalListItem[]][])(
+    "treats an HTTP 200 list with %s as a failed refresh and keeps change locked",
+    async (_label, items) => {
+      const { result } = setup();
+      seedPrior();
+      fetchMock.mockImplementation((input, init) => {
+        if (init?.method !== "POST" && !String(input).includes("request-a"))
+          return Promise.resolve(response(listPage(items)));
+        return successfulFetch(input, init);
+      });
+      await act(async () => {
+        await result.current.confirm(target, "reject", "", "prior");
+      });
+      expect(result.current.operation(target.requestId)).toMatchObject({
+        phase: "recorded",
+        refreshFailed: true,
+      });
+      expect(result.current.canDecide(target, serverDecisionId)).toBe(false);
+      fetchMock.mockImplementation(successfulFetch);
+      await act(async () => {
+        await result.current.refresh(target.requestId);
+      });
+      expect(result.current.operation(target.requestId)?.refreshFailed).toBe(
+        false,
+      );
       expect(result.current.canDecide(target, serverDecisionId)).toBe(true);
       expect(
         fetchMock.mock.calls.filter((call) => call[1]?.method === "POST"),
@@ -736,7 +801,7 @@ describe("Decision reconciliation", () => {
           mission_card_number: 42,
         }),
       ),
-    ).toMatchObject({ data: { items: [] } });
+    ).toMatchObject({ data: { items: [{ request_id: target.requestId }] } });
     expect(client.getQueryData(["unrelated"])).toBe("untouched");
   });
 

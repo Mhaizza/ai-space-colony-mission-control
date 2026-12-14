@@ -15,6 +15,7 @@ import {
 } from "@/api/generated/mission-approvals/mission-approvals";
 import type {
   ApprovalDetailResponse,
+  ApprovalListItem,
   SubmitDecisionRequest,
   SupersedeDecisionRequest,
 } from "@/api/generated/model";
@@ -56,6 +57,20 @@ export function matchesDecisionTarget(
     detail.mission_source_repo === target.card.source_repo &&
     detail.mission_card_kind === target.card.kind &&
     detail.mission_card_number === target.card.number
+  );
+}
+
+// A 200 list response only counts as reconciled when it still holds the target request for this Mission.
+export function listContainsDecisionTarget(
+  items: readonly ApprovalListItem[],
+  target: DecisionTarget,
+) {
+  return items.some(
+    (item) =>
+      item.request_id === target.requestId &&
+      item.mission_source_repo === target.card.source_repo &&
+      item.mission_card_kind === target.card.kind &&
+      item.mission_card_number === target.card.number,
   );
 }
 
@@ -325,7 +340,11 @@ export function useMissionDecision() {
               headers: { Authorization: `Bearer ${token}` },
             });
             if (!sameSession()) throw new SessionChanged();
-            if (result.status !== 200 || !Array.isArray(result.data?.items))
+            if (
+              result.status !== 200 ||
+              !Array.isArray(result.data?.items) ||
+              !listContainsDecisionTarget(result.data.items, operation.target)
+            )
               throw new Error("Invalid list response");
             return result;
           },
