@@ -56,6 +56,8 @@ describe("resolveSignInRedirectUrl", () => {
     ["dot segment before host", "/.//evil.example/steal"],
     ["parent segment before host", "/a/..//evil.example"],
     ["dot segment before backslash host", "/./\\evil.example"],
+    ["dot segment before empty host", "/.///"],
+    ["dot segment before invalid host", "/.//["],
     ["javascript scheme", "javascript:alert(1)"],
     ["sign-in page", "/sign-in"],
     ["sign-in sub page", "/sign-in/factor-one"],
