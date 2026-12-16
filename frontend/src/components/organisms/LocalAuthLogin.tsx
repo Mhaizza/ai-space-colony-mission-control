@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Lock } from "lucide-react";
 
 import { setLocalAuthToken } from "@/auth/localAuth";
+import { isSignInPath, resolveSafeRedirectPath } from "@/auth/redirects";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -44,29 +45,19 @@ type LocalAuthLoginProps = {
   onAuthenticated?: () => void;
 };
 
+const LOCAL_SIGN_IN_FALLBACK_REDIRECT = "/mission";
+
 const defaultOnAuthenticated = () => {
-  const { pathname, search, origin } = window.location;
-  if (pathname !== "/sign-in" && !pathname.startsWith("/sign-in/")) {
+  const { pathname, search } = window.location;
+  if (!isSignInPath(pathname)) {
     window.location.reload();
     return;
   }
 
-  let destination = "/mission";
-  const requested = new URLSearchParams(search).get("redirect_url");
-  if (requested) {
-    try {
-      const url = new URL(requested, origin);
-      if (
-        url.origin === origin &&
-        url.pathname !== "/sign-in" &&
-        !url.pathname.startsWith("/sign-in/")
-      ) {
-        destination = `${url.pathname}${url.search}${url.hash}`;
-      }
-    } catch {
-      // Malformed redirects use the local Mission landing page.
-    }
-  }
+  const destination = resolveSafeRedirectPath(
+    new URLSearchParams(search).get("redirect_url"),
+    LOCAL_SIGN_IN_FALLBACK_REDIRECT,
+  );
   window.location.replace(destination);
 };
 

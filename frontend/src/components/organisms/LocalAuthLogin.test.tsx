@@ -42,6 +42,8 @@ describe("LocalAuthLogin", () => {
     ["/sign-in", "?redirect_url=https%3A%2F%2Fevil.example%2F", "/mission"],
     ["/sign-in", "?redirect_url=%2Fsign-in", "/mission"],
     ["/sign-in", "?redirect_url=%2F%5Cevil.example", "/mission"],
+    ["/sign-in", "?redirect_url=%2F%09%2Fevil.example", "/mission"],
+    ["/sign-in/factor-one", "?redirect_url=%2Fsign-in%2F", "/mission"],
   ])(
     "leaves %s%s after validation for %s",
     async (pathname, search, destination) => {
