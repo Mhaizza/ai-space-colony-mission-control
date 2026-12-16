@@ -37,7 +37,14 @@ export function resolveSafeRedirectPath(
   if (parsed.origin !== origin) return fallback;
   if (isSignInPath(parsed.pathname)) return fallback;
 
-  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  const destination = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+
+  // Dot segments can collapse into a path such as "//evil.example", which a
+  // browser reads as another host once the origin is dropped. Re-resolve the
+  // path we hand back and require it to stay on the validated origin.
+  if (new URL(destination, origin).origin !== origin) return fallback;
+
+  return destination;
 }
 
 export function resolveSignInRedirectUrl(rawRedirect: string | null): string {
