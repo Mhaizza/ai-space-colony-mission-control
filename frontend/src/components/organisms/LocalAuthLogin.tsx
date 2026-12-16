@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Lock } from "lucide-react";
 
 import { setLocalAuthToken } from "@/auth/localAuth";
+import { isSignInPath, resolveSafeRedirectPath } from "@/auth/redirects";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -44,7 +45,21 @@ type LocalAuthLoginProps = {
   onAuthenticated?: () => void;
 };
 
-const defaultOnAuthenticated = () => window.location.reload();
+const LOCAL_SIGN_IN_FALLBACK_REDIRECT = "/mission";
+
+const defaultOnAuthenticated = () => {
+  const { pathname, search } = window.location;
+  if (!isSignInPath(pathname)) {
+    window.location.reload();
+    return;
+  }
+
+  const destination = resolveSafeRedirectPath(
+    new URLSearchParams(search).get("redirect_url"),
+    LOCAL_SIGN_IN_FALLBACK_REDIRECT,
+  );
+  window.location.replace(destination);
+};
 
 export function LocalAuthLogin({ onAuthenticated }: LocalAuthLoginProps) {
   const [token, setToken] = useState("");

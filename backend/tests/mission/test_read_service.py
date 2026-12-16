@@ -54,6 +54,58 @@ VALID_START_TASK = (
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("The `ai-workflow-record:v1` contract is documented here.", 0),
+        ("<!-- ai-workflow-record:v1 {bad json} -->", 1),
+        ("<!-- ai-workflow-record:v1 {unfinished", 1),
+    ],
+)
+async def test_workflow_marker_detection_in_read_and_sync(body: str, expected: int) -> None:
+    """Prose is ignored; malformed and unclosed machine records remain visible."""
+    from app.mission.principal_registry import empty_principal_registry
+    from app.mission.sync import GitHubSyncService, SyncConfig, SyncResult
+
+    comment = McProjectionRecord(
+        source_type="github_issue_comment",
+        source_id="C1",
+        payload={
+            "body": body,
+            "id": 1,
+            "user": {"login": "shared-account"},
+            "_parent_number": 148,
+            "created_at": "2026-09-01T00:00:00Z",
+            "updated_at": "2026-09-01T00:00:00Z",
+        },
+    )
+    summary = await read_service.get_workflow_summary(
+        SequentialSession([[], [], [], [comment]])  # type: ignore[arg-type]
+    )
+    assert summary.records_total == expected
+
+    class DerivationSession(SequentialSession):
+        def __init__(self) -> None:
+            super().__init__([[], [], [comment]])
+            self.quarantine: list[McQuarantine] = []
+
+        def add(self, row: McQuarantine) -> None:
+            self.quarantine.append(row)
+
+    session = DerivationSession()
+    service = GitHubSyncService(
+        client=None,  # type: ignore[arg-type]  # Derivation reads only the projection store.
+        registry=empty_principal_registry(),
+        config=SyncConfig("owner", 4, "owner", "repo"),
+        token_for_redaction="",
+    )
+    result = SyncResult(ok=True, partial=False)
+    await service._derive_workflow_state(session, result)  # type: ignore[arg-type]
+    assert result.quarantined == expected
+    assert len(session.quarantine) == expected
+
+
+@pytest.mark.asyncio
 async def test_get_sync_status_returns_none_when_absent() -> None:
     session = SequentialSession([[]])
     assert await read_service.get_sync_status(session) is None  # type: ignore[arg-type]

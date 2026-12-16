@@ -33,7 +33,10 @@ from app.mission.validation import (
     check_exact_head,
     validate_supersession_graph,
 )
-from app.mission.workflow_record import parse_workflow_record_from_comment
+from app.mission.workflow_record import (
+    has_workflow_record_marker,
+    parse_workflow_record_from_comment,
+)
 from app.models.mc_projection import McProjectionRecord, McQuarantine, McSyncState
 
 # REST collection pagination limits. Hitting the page cap is treated as a
@@ -922,7 +925,7 @@ class GitHubSyncService:
         for comment in comments:
             payload = comment.payload or {}
             body = payload.get("body")
-            if not isinstance(body, str) or "ai-workflow-record:v1" not in body:
+            if not isinstance(body, str) or not has_workflow_record_marker(body):
                 continue
             comment_id = payload.get("id")
             login = (payload.get("user") or {}).get("login")

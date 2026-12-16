@@ -279,9 +279,9 @@ export default function MissionControlPage() {
                 icon={<CircleDot className="h-4 w-4" />}
               />
               <TopMetricCard
-                title="Quarantined"
+                title="Quarantine Events"
                 value={formatCount(overview?.quarantine.total)}
-                secondary={`${formatCount(overview?.quarantine.by_reason.length)} reasons`}
+                secondary={`Historical total · ${formatCount(overview?.quarantine.by_reason.length)} reasons`}
                 icon={<ShieldAlert className="h-4 w-4" />}
               />
               <TopMetricCard
@@ -436,8 +436,12 @@ export default function MissionControlPage() {
 
             <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4 md:p-6 shadow-sm">
               <h3 className="mb-4 text-lg font-semibold text-slate-900">
-                Recent Quarantine
+                Recent Quarantine Events
               </h3>
+              <p className="mb-4 text-sm text-slate-500">
+                Event history includes repeated findings across syncs. The total does not represent
+                distinct unresolved records.
+              </p>
               {quarantineRecent.length > 0 ? (
                 <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
                   {quarantineRecent.map((entry) => (
@@ -460,7 +464,7 @@ export default function MissionControlPage() {
                   ))}
                 </div>
               ) : (
-                <EmptyState label="No quarantined records." tone="success" />
+                <EmptyState label="No quarantine events recorded." tone="success" />
               )}
             </section>
 
