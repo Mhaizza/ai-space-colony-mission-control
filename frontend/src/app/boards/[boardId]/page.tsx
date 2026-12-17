@@ -1967,6 +1967,16 @@ export default function BoardDetailPage() {
     };
   }, [board, boardId, isOrgAdmin, isPageActive, isSignedIn, pushLiveFeed]);
 
+  const assigneeById = useMemo(() => {
+    const map = new Map<string, string>();
+    agents
+      .filter((agent) => !boardId || agent.board_id === boardId)
+      .forEach((agent) => {
+        map.set(agent.id, agent.name);
+      });
+    return map;
+  }, [agents, boardId]);
+
   const resetForm = () => {
     setTitle("");
     setDescription("");
@@ -2126,16 +2136,6 @@ export default function BoardDetailPage() {
       setIsAgentsControlSending(false);
     }
   }, [agentsControlAction, postBoardChatMessage, pushToast]);
-
-  const assigneeById = useMemo(() => {
-    const map = new Map<string, string>();
-    agents
-      .filter((agent) => !boardId || agent.board_id === boardId)
-      .forEach((agent) => {
-        map.set(agent.id, agent.name);
-      });
-    return map;
-  }, [agents, boardId]);
 
   const taskTitleById = useMemo(() => {
     const map = new Map<string, string>();

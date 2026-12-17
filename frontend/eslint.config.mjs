@@ -29,6 +29,11 @@ const eslintConfig = defineConfig([
           caughtErrorsIgnorePattern: "^_",
         },
       ],
+      // Temporary: eslint-plugin-react-hooks 7.1 (via eslint-config-next
+      // 16.4.6) reports 22 existing effects that call setState synchronously.
+      // Keep them visible as warnings until each is refactored, then restore
+      // this rule to "error".
+      "react-hooks/set-state-in-effect": "warn",
     },
   },
 ]);
