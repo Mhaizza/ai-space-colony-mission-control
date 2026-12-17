@@ -1,6 +1,7 @@
 import { defineConfig } from "orval";
 
-const INPUT_TARGET = process.env.ORVAL_INPUT ?? "http://127.0.0.1:8000/openapi.json";
+const INPUT_TARGET =
+  process.env.ORVAL_INPUT ?? "http://127.0.0.1:8000/openapi.json";
 
 const OVERRIDE = {
   mutator: {
