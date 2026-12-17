@@ -44,6 +44,11 @@ class QuarantineReason(StrEnum):
     NON_AUTHORITATIVE_SOURCE = "non_authoritative_source"
     UNSUPPORTED_SCHEMA = "unsupported_schema"
     PARTIAL_READ = "partial_read"
+    WORKFLOW_V2_DISABLED = "workflow_v2_disabled"
+    WORKFLOW_V2_UNTRUSTED = "workflow_v2_untrusted"
+    WORKFLOW_V2_INVALID = "workflow_v2_invalid"
+    WORKFLOW_V2_REPLAY = "workflow_v2_replay"
+    WORKFLOW_V2_PENDING = "workflow_v2_pending"
 
 
 RecordType = Literal[

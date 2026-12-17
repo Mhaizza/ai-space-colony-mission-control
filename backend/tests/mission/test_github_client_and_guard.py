@@ -129,6 +129,8 @@ async def test_partial_read_does_not_infer_deletion(monkeypatch: pytest.MonkeyPa
 
         async def exec(self, _stmt: Any) -> Any:
             class Result:
+                rowcount = 1  # Singleton sync-state DML succeeds in this transport-only double.
+
                 def first(self) -> None:
                     return None
 
@@ -166,15 +168,9 @@ async def test_partial_read_does_not_infer_deletion(monkeypatch: pytest.MonkeyPa
     state_box: dict[str, Any] = {}
 
     async def fake_state(_session: Any) -> Any:
-        class State:
-            status = "idle"
-            last_started_at = None
-            last_finished_at = None
-            last_success_at = None
-            last_error = None
-            consecutive_failures = 0
+        from app.models.mc_projection import McSyncState
 
-        state = State()
+        state = McSyncState(adapter_key="github", status="idle", meta={})
         state_box["state"] = state
         return state
 
