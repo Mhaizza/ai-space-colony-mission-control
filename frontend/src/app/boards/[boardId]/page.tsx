@@ -2529,6 +2529,10 @@ export default function BoardDetailPage() {
       return;
     }
     openedTaskIdFromUrlRef.current = taskIdFromUrl;
+    // Deep link (?taskId=): open the task once per URL change. Running this in
+    // render would reopen the task right after closeComments clears the ref,
+    // before router.replace drops taskId from the URL.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     openComments({ id: taskIdFromUrl }, { preserveCommentTarget: true });
   }, [
     hasLoadedBoardSnapshot,
