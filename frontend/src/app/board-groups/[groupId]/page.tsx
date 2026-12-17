@@ -359,12 +359,22 @@ export default function BoardGroupDetailPage() {
     chatMessagesRef.current = chatMessages;
   }, [chatMessages]);
 
-  useEffect(() => {
-    if (!isChatOpen) return;
-    if (chatHistoryQuery.data?.status !== 200) return;
-    const items = chatHistoryQuery.data.data.items ?? [];
-    setChatMessages((prev) => mergeChatMessages(prev, items));
-  }, [chatHistoryQuery.data, isChatOpen, mergeChatMessages]);
+  // Merge each chat history response into the live list once while the panel
+  // is open. Tracked during render instead of in an effect; closing the panel
+  // clears the marker so reopening merges the cached response again.
+  const chatHistoryResponse =
+    isChatOpen && chatHistoryQuery.data?.status === 200
+      ? chatHistoryQuery.data
+      : null;
+  const [mergedChatHistoryResponse, setMergedChatHistoryResponse] =
+    useState<typeof chatHistoryResponse>(null);
+  if (mergedChatHistoryResponse !== chatHistoryResponse) {
+    setMergedChatHistoryResponse(chatHistoryResponse);
+    if (chatHistoryResponse) {
+      const items = chatHistoryResponse.data.items ?? [];
+      setChatMessages((prev) => mergeChatMessages(prev, items));
+    }
+  }
 
   useEffect(() => {
     if (!isChatOpen) return;
@@ -485,12 +495,20 @@ export default function BoardGroupDetailPage() {
     notesMessagesRef.current = notesMessages;
   }, [notesMessages]);
 
-  useEffect(() => {
-    if (!isNotesOpen) return;
-    if (notesHistoryQuery.data?.status !== 200) return;
-    const items = notesHistoryQuery.data.data.items ?? [];
-    setNotesMessages((prev) => mergeNotesMessages(prev, items));
-  }, [isNotesOpen, mergeNotesMessages, notesHistoryQuery.data]);
+  // Same render-time merge as chat history, for the notes panel.
+  const notesHistoryResponse =
+    isNotesOpen && notesHistoryQuery.data?.status === 200
+      ? notesHistoryQuery.data
+      : null;
+  const [mergedNotesHistoryResponse, setMergedNotesHistoryResponse] =
+    useState<typeof notesHistoryResponse>(null);
+  if (mergedNotesHistoryResponse !== notesHistoryResponse) {
+    setMergedNotesHistoryResponse(notesHistoryResponse);
+    if (notesHistoryResponse) {
+      const items = notesHistoryResponse.data.items ?? [];
+      setNotesMessages((prev) => mergeNotesMessages(prev, items));
+    }
+  }
 
   useEffect(() => {
     if (!isNotesOpen) return;

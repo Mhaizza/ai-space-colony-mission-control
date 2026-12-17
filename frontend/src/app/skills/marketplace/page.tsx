@@ -414,29 +414,29 @@ export default function SkillsMarketplacePage() {
     });
   }, [filterOptionSkills, normalizedRisk]);
 
-  useEffect(() => {
-    if (
-      selectedCategory !== "all" &&
-      !categoryFilterOptions.some(
-        (category) => category.value === selectedCategory.trim().toLowerCase(),
-      )
-    ) {
-      setSelectedCategory("all");
-    }
-  }, [categoryFilterOptions, selectedCategory]);
+  // The adjustments below run during render instead of in effects (see
+  // react.dev "You Might Not Need an Effect"), so React re-renders before
+  // painting and never commits the stale filter or page first.
 
-  useEffect(() => {
-    if (
-      selectedRisk !== "all" &&
-      !riskFilterOptions.includes(selectedRisk.trim().toLowerCase())
-    ) {
-      setSelectedRisk("safe");
-    }
-  }, [riskFilterOptions, selectedRisk]);
+  // Fall back to a valid filter when the selected one is no longer offered.
+  if (
+    selectedCategory !== "all" &&
+    !categoryFilterOptions.some(
+      (category) => category.value === selectedCategory.trim().toLowerCase(),
+    )
+  ) {
+    setSelectedCategory("all");
+  }
+  if (
+    selectedRisk !== "all" &&
+    !riskFilterOptions.includes(selectedRisk.trim().toLowerCase())
+  ) {
+    setSelectedRisk("safe");
+  }
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [
+  // Go back to page 1 whenever the filters, page size, gateway or pack change.
+  // Starts as null so the first render resets too, as the old mount effect did.
+  const pageResetKey = JSON.stringify([
     normalizedCategory,
     normalizedRisk,
     normalizedSearch,
@@ -444,12 +444,16 @@ export default function SkillsMarketplacePage() {
     resolvedGatewayId,
     selectedPackId,
   ]);
+  const [lastPageResetKey, setLastPageResetKey] = useState<string | null>(null);
+  if (lastPageResetKey !== pageResetKey) {
+    setLastPageResetKey(pageResetKey);
+    setCurrentPage(1);
+  }
 
-  useEffect(() => {
-    if (totalCountInfo.hasKnownTotal && currentPage > totalPages) {
-      setCurrentPage(totalPages);
-    }
-  }, [currentPage, totalCountInfo.hasKnownTotal, totalPages]);
+  // Keep the page within range once the total is known.
+  if (totalCountInfo.hasKnownTotal && currentPage > totalPages) {
+    setCurrentPage(totalPages);
+  }
 
   // Mirror local filter/page state back into the URL so the view is shareable and
   // back/forward navigation works. We use `replace` (not push) to avoid filling
