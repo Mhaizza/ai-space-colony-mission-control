@@ -31,7 +31,7 @@
 
 ## Commit & Pull Request Guidelines
 - Follow Conventional Commits (seen in history), e.g. `feat: ...`, `fix: ...`, `docs: ...`, `test(core): ...`.
-- Keep PRs focused and based on latest `master`.
+- Keep PRs focused and based on latest `main`.
 - Include: what changed, why, test evidence (`make check` or targeted commands), linked issue, and screenshots/logs when UI or operator workflow changes.
 
 ## Security & Configuration Tips

@@ -29,7 +29,7 @@
 - Rollback plan (if needed): <steps>
 
 ## Checklist
-- [ ] Branch created from `origin/master` (no unrelated commits)
+- [ ] Branch created from `origin/main` (no unrelated commits)
 - [ ] PR is focused (one theme)
 - [ ] No secrets in code/logs/docs
 - [ ] If API/behavior changes: docs updated (OpenAPI + `docs/reference/api.md`)
