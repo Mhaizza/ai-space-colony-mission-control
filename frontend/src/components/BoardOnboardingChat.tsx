@@ -204,60 +204,79 @@ export function BoardOnboardingChat({
     extraContextRef.current?.focus();
   }, [extraContextOpen]);
 
-  useEffect(() => {
+  // The state adjustments below run during render instead of in effects
+  // (react.dev "You Might Not Need an Effect"), so React applies them before
+  // painting instead of committing the stale values first.
+
+  // Clear the previous selection when a new question arrives.
+  const questionText = question?.question;
+  const [selectionQuestionText, setSelectionQuestionText] =
+    useState(questionText);
+  if (selectionQuestionText !== questionText) {
+    setSelectionQuestionText(questionText);
     setSelectedOptions([]);
     setOtherText("");
-  }, [question?.question]);
+  }
 
-  useEffect(() => {
+  // Drop the free-text answer once no selected option asks for it.
+  const [lastWantsFreeText, setLastWantsFreeText] = useState(wantsFreeText);
+  if (lastWantsFreeText !== wantsFreeText) {
+    setLastWantsFreeText(wantsFreeText);
     if (!wantsFreeText) setOtherText("");
-  }, [wantsFreeText]);
+  }
 
-  const startSession = useCallback(async () => {
+  // Starting a session for a board shows the loading state right away. Starts
+  // as null so the first render counts as a start, like the old mount effect.
+  const [startedBoardId, setStartedBoardId] = useState<string | null>(null);
+  if (startedBoardId !== boardId) {
+    setStartedBoardId(boardId);
     setLoading(true);
     setError(null);
-    try {
-      const result = await startOnboardingApiV1BoardsBoardIdOnboardingStartPost(
-        boardId,
-        {},
-      );
-      if (result.status !== 200) throw new Error("Unable to start onboarding.");
-      setSession(result.data);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to start onboarding.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [boardId]);
-
-  const refreshSession = useCallback(async () => {
-    try {
-      const result =
-        await getOnboardingApiV1BoardsBoardIdOnboardingGet(boardId);
-      if (result.status !== 200) return;
-      setSession(result.data);
-    } catch {
-      // ignore
-    }
-  }, [boardId]);
+  }
 
   useEffect(() => {
+    const startSession = async () => {
+      try {
+        const result =
+          await startOnboardingApiV1BoardsBoardIdOnboardingStartPost(
+            boardId,
+            {},
+          );
+        if (result.status !== 200)
+          throw new Error("Unable to start onboarding.");
+        setSession(result.data);
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "Failed to start onboarding.",
+        );
+      } finally {
+        setLoading(false);
+      }
+    };
     void startSession();
-  }, [startSession]);
+  }, [boardId]);
 
   const shouldPollSession =
     isPageActive && (loading || isAwaitingAgent || (!question && !draft));
 
   useEffect(() => {
     if (!shouldPollSession) return;
+    const refreshSession = async () => {
+      try {
+        const result =
+          await getOnboardingApiV1BoardsBoardIdOnboardingGet(boardId);
+        if (result.status !== 200) return;
+        setSession(result.data);
+      } catch {
+        // ignore
+      }
+    };
     void refreshSession();
     const interval = setInterval(() => {
       void refreshSession();
     }, 2000);
     return () => clearInterval(interval);
-  }, [refreshSession, shouldPollSession]);
+  }, [boardId, shouldPollSession]);
 
   const handleAnswer = useCallback(
     async (value: string, freeText?: string) => {
@@ -342,14 +361,16 @@ export function BoardOnboardingChat({
     void handleAnswer(answer, wantsFreeText ? trimmedOther : undefined);
   }, [handleAnswer, otherText, selectedOptions, wantsFreeText]);
 
-  useEffect(() => {
-    if (!awaitingAssistantFingerprint) return;
-    if (lastAssistantFingerprint !== awaitingAssistantFingerprint) {
-      setAwaitingAssistantFingerprint(null);
-      setAwaitingKind(null);
-      setLastSubmittedAnswer(null);
-    }
-  }, [awaitingAssistantFingerprint, lastAssistantFingerprint]);
+  // Stop waiting once a new assistant message has arrived (render-time
+  // adjustment, see above).
+  if (
+    awaitingAssistantFingerprint &&
+    lastAssistantFingerprint !== awaitingAssistantFingerprint
+  ) {
+    setAwaitingAssistantFingerprint(null);
+    setAwaitingKind(null);
+    setLastSubmittedAnswer(null);
+  }
 
   const confirmGoal = async () => {
     if (!draft) return;

@@ -1,6 +1,14 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
@@ -389,11 +397,18 @@ const FeedCard = memo(function FeedCard({
 
 FeedCard.displayName = "FeedCard";
 
+const subscribeToHydration = () => () => {};
+const clientSnapshot = () => true;
+const serverSnapshot = () => false;
+
 export default function ActivityPage() {
-  const [isMounted, setIsMounted] = useState(false);
-  useEffect(() => {
-    setIsMounted(true);
-  }, []);
+  // False during SSR and the hydration render, true afterwards (same pattern
+  // as AuthProvider), so the signed-in/out tree only renders on the client.
+  const isMounted = useSyncExternalStore(
+    subscribeToHydration,
+    clientSnapshot,
+    serverSnapshot,
+  );
 
   const { isSignedIn } = useAuth();
   const searchParams = useSearchParams();
@@ -791,12 +806,35 @@ export default function ActivityPage() {
     [],
   );
 
-  useEffect(() => {
+  // Reset the visible feed state whenever the initial load below restarts.
+  // Done during render instead of in the effect body; the effect only resets
+  // refs and fetches. The effect re-runs when `isSignedIn` or the map*
+  // callbacks change, and those callbacks only change with
+  // `currentUserDisplayName` (their other dependencies are stable), so that
+  // pair is the restart key here. Keep it in sync with the effect's deps.
+  const [lastFeedLoadKey, setLastFeedLoadKey] = useState<{
+    isSignedIn: typeof isSignedIn;
+    currentUserDisplayName: string;
+  } | null>(null);
+  if (
+    lastFeedLoadKey === null ||
+    lastFeedLoadKey.isSignedIn !== isSignedIn ||
+    lastFeedLoadKey.currentUserDisplayName !== currentUserDisplayName
+  ) {
+    setLastFeedLoadKey({ isSignedIn, currentUserDisplayName });
     if (!isSignedIn) {
       setBoards([]);
       setFeedItems([]);
       setFeedError(null);
       setIsFeedLoading(false);
+    } else {
+      setIsFeedLoading(true);
+      setFeedError(null);
+    }
+  }
+
+  useEffect(() => {
+    if (!isSignedIn) {
       seenIdsRef.current = new Set();
       boardsByIdRef.current = new Map();
       taskMetaByIdRef.current = new Map();
@@ -806,8 +844,6 @@ export default function ActivityPage() {
     }
 
     let cancelled = false;
-    setIsFeedLoading(true);
-    setFeedError(null);
 
     const loadInitial = async () => {
       try {
@@ -1467,13 +1503,19 @@ export default function ActivityPage() {
     return fallbackMatch?.id ?? null;
   }, [orderedFeed, selectedEventId]);
 
-  useEffect(() => {
-    if (!selectedFeedItemId) {
-      setHighlightedFeedItemId(null);
-      return;
-    }
-
+  // Highlight the deep-linked item as soon as it resolves (render-time
+  // adjustment); the effect below scrolls to it and clears the highlight.
+  const [highlightSourceId, setHighlightSourceId] = useState<string | null>(
+    null,
+  );
+  if (highlightSourceId !== selectedFeedItemId) {
+    setHighlightSourceId(selectedFeedItemId);
     setHighlightedFeedItemId(selectedFeedItemId);
+  }
+
+  useEffect(() => {
+    if (!selectedFeedItemId) return;
+
     const scrollTimeout = window.setTimeout(() => {
       const element = document.getElementById(
         feedItemElementId(selectedFeedItemId),

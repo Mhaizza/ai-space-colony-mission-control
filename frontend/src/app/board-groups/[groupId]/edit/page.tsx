@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 
 import { useAuth } from "@/auth/clerk";
@@ -132,15 +132,18 @@ export default function EditBoardGroupPage() {
     return merged;
   }, [allBoards, groupBoards]);
 
-  const initializedSelectionRef = useRef(false);
-
-  useEffect(() => {
-    if (!groupId) return;
-    if (initializedSelectionRef.current) return;
-    if (groupBoardsQuery.data?.status !== 200) return;
-    initializedSelectionRef.current = true;
+  // Seed the selection once, from the first successful group boards response.
+  // Done during render rather than in an effect so the checkboxes never paint
+  // with an empty selection first.
+  const [isSelectionInitialized, setIsSelectionInitialized] = useState(false);
+  if (
+    groupId &&
+    !isSelectionInitialized &&
+    groupBoardsQuery.data?.status === 200
+  ) {
+    setIsSelectionInitialized(true);
     setSelectedBoardIds(new Set(groupBoards.map((board) => board.id)));
-  }, [groupBoards, groupBoardsQuery.data, groupId]);
+  }
 
   const updateMutation =
     useUpdateBoardGroupApiV1BoardGroupsGroupIdPatch<ApiError>({

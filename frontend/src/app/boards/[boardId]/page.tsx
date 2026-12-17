@@ -859,7 +859,6 @@ export default function BoardDetailPage() {
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskIdRef = useRef<string | null>(null);
   const openedTaskIdFromUrlRef = useRef<string | null>(null);
-  const openedPanelFromUrlRef = useRef<string | null>(null);
   const [comments, setComments] = useState<TaskComment[]>([]);
   const [highlightedCommentId, setHighlightedCommentId] = useState<
     string | null
@@ -976,12 +975,19 @@ export default function BoardDetailPage() {
     [dismissToast],
   );
 
-  useEffect(() => {
-    liveFeedHistoryLoadedRef.current = false;
+  // Clear the live feed when switching boards. State is reset during render
+  // (react.dev "You Might Not Need an Effect"); refs and timers in the effect.
+  const [liveFeedBoardId, setLiveFeedBoardId] = useState(boardId);
+  if (liveFeedBoardId !== boardId) {
+    setLiveFeedBoardId(boardId);
     setIsLiveFeedHistoryLoading(false);
     setLiveFeedHistoryError(null);
     setLiveFeed([]);
     setLiveFeedFlashIds({});
+  }
+
+  useEffect(() => {
+    liveFeedHistoryLoadedRef.current = false;
     if (typeof window !== "undefined") {
       Object.values(liveFeedFlashTimersRef.current).forEach((timerId) => {
         window.clearTimeout(timerId);
@@ -1175,11 +1181,18 @@ export default function BoardDetailPage() {
     [boardCustomFieldDefinitions, selectedTask?.custom_field_values],
   );
 
-  useEffect(() => {
+  // Re-shape the create form's custom field values whenever the board's
+  // definitions change (render-time adjustment; null so the first render
+  // applies the defaults too, like the old mount effect).
+  const [createFieldDefinitions, setCreateFieldDefinitions] = useState<
+    typeof boardCustomFieldDefinitions | null
+  >(null);
+  if (createFieldDefinitions !== boardCustomFieldDefinitions) {
+    setCreateFieldDefinitions(boardCustomFieldDefinitions);
     setCreateCustomFieldValues((prev) =>
       boardCustomFieldValues(boardCustomFieldDefinitions, prev),
     );
-  }, [boardCustomFieldDefinitions]);
+  }
 
   const titleLabel = useMemo(
     () => (board ? `${board.name} board` : "Board"),
@@ -1248,69 +1261,81 @@ export default function BoardDetailPage() {
     return latestTime ? new Date(latestTime).toISOString() : null;
   };
 
-  const loadBoard = useCallback(async () => {
-    if (!isSignedIn || !boardId) return;
-    setHasLoadedBoardSnapshot(false);
-    setIsLoading(true);
-    setIsApprovalsLoading(true);
-    setError(null);
-    setApprovalsError(null);
-    setChatError(null);
-    setGroupSnapshotError(null);
-    try {
-      const snapshotResult =
-        await getBoardSnapshotApiV1BoardsBoardIdSnapshotGet(boardId);
-      if (snapshotResult.status !== 200) {
-        throw new Error("Unable to load board snapshot.");
-      }
-      const snapshot = snapshotResult.data;
-      setBoard(snapshot.board);
-      setTasks((snapshot.tasks ?? []).map(normalizeTask));
-      setAgents((snapshot.agents ?? []).map(normalizeAgent));
-      setApprovals((snapshot.approvals ?? []).map(normalizeApproval));
-      setChatMessages(snapshot.chat_messages ?? []);
-
-      try {
-        const groupResult =
-          await getBoardGroupSnapshotApiV1BoardsBoardIdGroupSnapshotGet(
-            boardId,
-            {
-              include_self: false,
-              include_done: false,
-              per_board_task_limit: 5,
-            },
-          );
-        if (groupResult.status === 200) {
-          setGroupSnapshot(groupResult.data);
-        } else {
-          setGroupSnapshot(null);
-        }
-      } catch (groupErr) {
-        const message =
-          groupErr instanceof Error
-            ? groupErr.message
-            : "Unable to load board group snapshot.";
-        setGroupSnapshotError(message);
-        setGroupSnapshot(null);
-      }
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Something went wrong.";
-      setError(message);
-      setApprovalsError(message);
-      setChatError(message);
-      setGroupSnapshotError(message);
-      setGroupSnapshot(null);
-    } finally {
-      setIsLoading(false);
-      setIsApprovalsLoading(false);
-      setHasLoadedBoardSnapshot(true);
+  // Show the loading state as soon as a board load starts (render-time
+  // adjustment keyed like the load effect below; starts as undefined so the
+  // first render counts as a start, like the old mount effect).
+  const boardLoadKey = isSignedIn && boardId ? boardId : null;
+  const [startedBoardLoadKey, setStartedBoardLoadKey] = useState<
+    string | null | undefined
+  >(undefined);
+  if (startedBoardLoadKey !== boardLoadKey) {
+    setStartedBoardLoadKey(boardLoadKey);
+    if (boardLoadKey) {
+      setHasLoadedBoardSnapshot(false);
+      setIsLoading(true);
+      setIsApprovalsLoading(true);
+      setError(null);
+      setApprovalsError(null);
+      setChatError(null);
+      setGroupSnapshotError(null);
     }
-  }, [boardId, isSignedIn]);
+  }
 
   useEffect(() => {
+    if (!isSignedIn || !boardId) return;
+    const loadBoard = async () => {
+      try {
+        const snapshotResult =
+          await getBoardSnapshotApiV1BoardsBoardIdSnapshotGet(boardId);
+        if (snapshotResult.status !== 200) {
+          throw new Error("Unable to load board snapshot.");
+        }
+        const snapshot = snapshotResult.data;
+        setBoard(snapshot.board);
+        setTasks((snapshot.tasks ?? []).map(normalizeTask));
+        setAgents((snapshot.agents ?? []).map(normalizeAgent));
+        setApprovals((snapshot.approvals ?? []).map(normalizeApproval));
+        setChatMessages(snapshot.chat_messages ?? []);
+
+        try {
+          const groupResult =
+            await getBoardGroupSnapshotApiV1BoardsBoardIdGroupSnapshotGet(
+              boardId,
+              {
+                include_self: false,
+                include_done: false,
+                per_board_task_limit: 5,
+              },
+            );
+          if (groupResult.status === 200) {
+            setGroupSnapshot(groupResult.data);
+          } else {
+            setGroupSnapshot(null);
+          }
+        } catch (groupErr) {
+          const message =
+            groupErr instanceof Error
+              ? groupErr.message
+              : "Unable to load board group snapshot.";
+          setGroupSnapshotError(message);
+          setGroupSnapshot(null);
+        }
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Something went wrong.";
+        setError(message);
+        setApprovalsError(message);
+        setChatError(message);
+        setGroupSnapshotError(message);
+        setGroupSnapshot(null);
+      } finally {
+        setIsLoading(false);
+        setIsApprovalsLoading(false);
+        setHasLoadedBoardSnapshot(true);
+      }
+    };
     void loadBoard();
-  }, [loadBoard]);
+  }, [boardId, isSignedIn]);
 
   useEffect(() => {
     tasksRef.current = tasks;
@@ -1648,7 +1673,22 @@ export default function BoardDetailPage() {
     };
   }, [board, boardId, isPageActive, isSignedIn, pushLiveFeed]);
 
-  useEffect(() => {
+  // Refill the edit form whenever the selected task (or the board's custom
+  // field definitions) change. Render-time adjustment instead of an effect;
+  // null so the first render fills the defaults, like the old mount effect.
+  const [editFormSource, setEditFormSource] = useState<{
+    task: Task | null;
+    definitions: typeof boardCustomFieldDefinitions;
+  } | null>(null);
+  if (
+    editFormSource === null ||
+    editFormSource.task !== selectedTask ||
+    editFormSource.definitions !== boardCustomFieldDefinitions
+  ) {
+    setEditFormSource({
+      task: selectedTask,
+      definitions: boardCustomFieldDefinitions,
+    });
     if (!selectedTask) {
       setEditTitle("");
       setEditDescription("");
@@ -1662,24 +1702,24 @@ export default function BoardDetailPage() {
         boardCustomFieldValues(boardCustomFieldDefinitions, {}),
       );
       setSaveTaskError(null);
-      return;
+    } else {
+      setEditTitle(selectedTask.title);
+      setEditDescription(selectedTask.description ?? "");
+      setEditStatus(selectedTask.status);
+      setEditPriority(selectedTask.priority);
+      setEditDueDate(toLocalDateInput(selectedTask.due_at));
+      setEditAssigneeId(selectedTask.assigned_agent_id ?? "");
+      setEditTagIds(selectedTask.tag_ids ?? []);
+      setEditDependsOnTaskIds(selectedTask.depends_on_task_ids ?? []);
+      setEditCustomFieldValues(
+        boardCustomFieldValues(
+          boardCustomFieldDefinitions,
+          selectedTask.custom_field_values,
+        ),
+      );
+      setSaveTaskError(null);
     }
-    setEditTitle(selectedTask.title);
-    setEditDescription(selectedTask.description ?? "");
-    setEditStatus(selectedTask.status);
-    setEditPriority(selectedTask.priority);
-    setEditDueDate(toLocalDateInput(selectedTask.due_at));
-    setEditAssigneeId(selectedTask.assigned_agent_id ?? "");
-    setEditTagIds(selectedTask.tag_ids ?? []);
-    setEditDependsOnTaskIds(selectedTask.depends_on_task_ids ?? []);
-    setEditCustomFieldValues(
-      boardCustomFieldValues(
-        boardCustomFieldDefinitions,
-        selectedTask.custom_field_values,
-      ),
-    );
-    setSaveTaskError(null);
-  }, [boardCustomFieldDefinitions, selectedTask]);
+  }
 
   useEffect(() => {
     if (!isPageActive) return;
@@ -2499,33 +2539,54 @@ export default function BoardDetailPage() {
     tasks,
   ]);
 
-  useEffect(() => {
-    if (!hasLoadedBoardSnapshot) return;
+  // Open the board chat once when the URL asks for it (?panel=chat), after the
+  // board snapshot has loaded. Adjusted during render; selectedTaskIdRef is
+  // cleared by the effect that mirrors selectedTask into it.
+  const [openedPanelFromUrl, setOpenedPanelFromUrl] = useState<string | null>(
+    null,
+  );
+  if (hasLoadedBoardSnapshot) {
     if (panelFromUrl !== "chat") {
-      openedPanelFromUrlRef.current = null;
-      return;
+      if (openedPanelFromUrl !== null) setOpenedPanelFromUrl(null);
+    } else if (openedPanelFromUrl !== "chat") {
+      setOpenedPanelFromUrl("chat");
+      setIsDetailOpen(false);
+      setSelectedTask(null);
+      setComments([]);
+      setCommentsError(null);
+      setPostCommentError(null);
+      setIsLiveFeedOpen(false);
+      setIsChatOpen(true);
     }
-    if (openedPanelFromUrlRef.current === "chat") return;
-    openedPanelFromUrlRef.current = "chat";
-    setIsDetailOpen(false);
-    selectedTaskIdRef.current = null;
-    setSelectedTask(null);
-    setComments([]);
-    setCommentsError(null);
-    setPostCommentError(null);
-    setIsLiveFeedOpen(false);
-    setIsChatOpen(true);
-  }, [hasLoadedBoardSnapshot, panelFromUrl]);
+  }
 
-  useEffect(() => {
+  // Highlight the comment from the URL (?commentId=) whenever the detail
+  // panel, the target or the comment list changes. Adjusted during render;
+  // the effect below scrolls to it and clears the highlight after 4 seconds.
+  const [commentHighlightSource, setCommentHighlightSource] = useState<{
+    isDetailOpen: boolean;
+    commentIdFromUrl: string | null;
+    comments: typeof comments;
+  } | null>(null);
+  if (
+    commentHighlightSource === null ||
+    commentHighlightSource.isDetailOpen !== isDetailOpen ||
+    commentHighlightSource.commentIdFromUrl !== commentIdFromUrl ||
+    commentHighlightSource.comments !== comments
+  ) {
+    setCommentHighlightSource({ isDetailOpen, commentIdFromUrl, comments });
     if (!isDetailOpen || !commentIdFromUrl) {
       setHighlightedCommentId(null);
-      return;
+    } else if (comments.some((comment) => comment.id === commentIdFromUrl)) {
+      setHighlightedCommentId(commentIdFromUrl);
     }
+  }
+
+  useEffect(() => {
+    if (!isDetailOpen || !commentIdFromUrl) return;
     const target = comments.find((comment) => comment.id === commentIdFromUrl);
     if (!target) return;
 
-    setHighlightedCommentId(target.id);
     const scrollTimer = window.setTimeout(() => {
       const element = document.getElementById(commentElementId(target.id));
       if (!element) return;

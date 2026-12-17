@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { SignInButton, SignedIn, SignedOut, useAuth } from "@/auth/clerk";
@@ -23,9 +23,15 @@ function InviteContent() {
   const [error, setError] = useState<string | null>(null);
   const [accepted, setAccepted] = useState(false);
 
-  useEffect(() => {
+  // Reset the editable token when the query string changes (render-time
+  // adjustment instead of an effect, see react.dev "You Might Not Need an
+  // Effect").
+  const [syncedTokenFromQuery, setSyncedTokenFromQuery] =
+    useState(tokenFromQuery);
+  if (syncedTokenFromQuery !== tokenFromQuery) {
+    setSyncedTokenFromQuery(tokenFromQuery);
     setToken(tokenFromQuery);
-  }, [tokenFromQuery]);
+  }
 
   const acceptInviteMutation =
     useAcceptOrgInviteApiV1OrganizationsInvitesAcceptPost<ApiError>({
