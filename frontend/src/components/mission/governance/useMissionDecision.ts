@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -107,8 +107,27 @@ export function useMissionDecision() {
   const localCredential = local ? getLocalAuthToken() : null;
   const { isLoaded, isSignedIn, userId, sessionId } = auth;
   // Credentials stay in this private context, never in query keys or mutation variables.
-  const context = useMemo(
-    () => ({
+  // The context object is replaced, with a fresh startedAt read epoch, only when
+  // the caller identity changes. State (not useMemo) keeps the clock read out of
+  // render and guarantees a stable identity between identity changes.
+  const [context, setContext] = useState(() => ({
+    local,
+    localCredential,
+    isLoaded,
+    isSignedIn,
+    userId,
+    sessionId,
+    startedAt: Date.now(),
+  }));
+  if (
+    context.local !== local ||
+    context.localCredential !== localCredential ||
+    context.isLoaded !== isLoaded ||
+    context.isSignedIn !== isSignedIn ||
+    context.userId !== userId ||
+    context.sessionId !== sessionId
+  ) {
+    setContext(() => ({
       local,
       localCredential,
       isLoaded,
@@ -116,9 +135,8 @@ export function useMissionDecision() {
       userId,
       sessionId,
       startedAt: Date.now(),
-    }),
-    [local, localCredential, isLoaded, isSignedIn, userId, sessionId],
-  );
+    }));
+  }
   const active = useRef(context);
   const mounted = useRef(false);
   const operations = useRef<Record<string, DecisionOperation>>({});
