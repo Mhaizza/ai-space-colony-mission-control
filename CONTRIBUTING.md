@@ -28,12 +28,12 @@ When opening an issue, please include:
 
 ### Branching hygiene (required)
 
-Create feature branches from the latest `origin/master` to avoid unrelated commits in PRs:
+Create feature branches from the latest `origin/main` to avoid unrelated commits in PRs:
 
 ```bash
 git fetch origin
-git checkout master
-git reset --hard origin/master
+git checkout main
+git reset --hard origin/main
 git checkout -b <branch-name>
 ```
 
