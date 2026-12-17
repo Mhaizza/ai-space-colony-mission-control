@@ -5,7 +5,13 @@ export const dynamic = "force-dynamic";
 import { useMemo, useState } from "react";
 
 import { SignedIn, SignedOut, useAuth } from "@/auth/clerk";
-import { Activity, GitPullRequest, CircleDot, ShieldAlert, Database } from "lucide-react";
+import {
+  Activity,
+  GitPullRequest,
+  CircleDot,
+  ShieldAlert,
+  Database,
+} from "lucide-react";
 
 import { DashboardSidebar } from "@/components/organisms/DashboardSidebar";
 import { DashboardShell } from "@/components/templates/DashboardShell";
@@ -118,7 +124,9 @@ function TopMetricCard({
             {title}
           </p>
           <div className="mt-2 flex items-end gap-2">
-            <p className="font-heading text-4xl font-bold text-slate-900">{value}</p>
+            <p className="font-heading text-4xl font-bold text-slate-900">
+              {value}
+            </p>
             {secondary ? (
               <p className="pb-1 text-xs text-slate-500">{secondary}</p>
             ) : null}
@@ -172,29 +180,25 @@ export default function MissionControlPage() {
   const auditQuery = useMissionAuditApiV1MissionAuditGet<
     missionAuditApiV1MissionAuditGetResponse,
     ApiError
-  >(
-    {
-      query: {
-        enabled: Boolean(isSignedIn),
-        refetchInterval: 15_000,
-        refetchOnMount: "always",
-      },
+  >({
+    query: {
+      enabled: Boolean(isSignedIn),
+      refetchInterval: 15_000,
+      refetchOnMount: "always",
     },
-  );
+  });
   const audit = auditQuery.data?.status === 200 ? auditQuery.data.data : null;
 
   const prStatusQuery = useMissionPrStatusApiV1MissionPrStatusGet<
     missionPrStatusApiV1MissionPrStatusGetResponse,
     ApiError
-  >(
-    {
-      query: {
-        enabled: Boolean(isSignedIn),
-        refetchInterval: 15_000,
-        refetchOnMount: "always",
-      },
+  >({
+    query: {
+      enabled: Boolean(isSignedIn),
+      refetchInterval: 15_000,
+      refetchOnMount: "always",
     },
-  );
+  });
   const prStatus =
     prStatusQuery.data?.status === 200 ? prStatusQuery.data.data : null;
 
@@ -248,13 +252,16 @@ export default function MissionControlPage() {
                   Mission Control
                 </h1>
                 <p className="text-sm text-slate-500">
-                  Read-only projection of the GitHub adapter (Slice 3.5 + Slice 4).
+                  Read-only projection of the GitHub adapter (Slice 3.5 + Slice
+                  4).
                 </p>
               </div>
               {adapter ? (
                 <StatusBadge
                   tone={adapter.enabled ? "online" : "neutral"}
-                  label={adapter.enabled ? "Adapter enabled" : "Adapter disabled"}
+                  label={
+                    adapter.enabled ? "Adapter enabled" : "Adapter disabled"
+                  }
                 />
               ) : null}
             </div>
@@ -295,14 +302,23 @@ export default function MissionControlPage() {
             <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
               <section className="rounded-xl border border-slate-200 bg-white p-4 md:p-6 shadow-sm">
                 <div className="mb-4 flex items-center justify-between gap-3">
-                  <h3 className="text-lg font-semibold text-slate-900">Sync Health</h3>
+                  <h3 className="text-lg font-semibold text-slate-900">
+                    Sync Health
+                  </h3>
                   <StatusBadge tone={badge.tone} label={badge.label} />
                 </div>
                 <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-                  <Row label="Adapter" value={adapter ? adapter.self_repo : DASH} />
+                  <Row
+                    label="Adapter"
+                    value={adapter ? adapter.self_repo : DASH}
+                  />
                   <Row
                     label="Poll interval"
-                    value={adapter ? `${formatCount(adapter.poll_interval_seconds)}s` : DASH}
+                    value={
+                      adapter
+                        ? `${formatCount(adapter.poll_interval_seconds)}s`
+                        : DASH
+                    }
                   />
                   <Row
                     label="Last success"
@@ -361,7 +377,9 @@ export default function MissionControlPage() {
 
             <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
               <section className="rounded-xl border border-slate-200 bg-white p-4 md:p-6 shadow-sm">
-                <h3 className="mb-4 text-lg font-semibold text-slate-900">Cards</h3>
+                <h3 className="mb-4 text-lg font-semibold text-slate-900">
+                  Cards
+                </h3>
                 {cards.length > 0 ? (
                   <div className="max-h-[360px] space-y-2 overflow-y-auto pr-1">
                     {cards.map((card) => (
@@ -439,8 +457,8 @@ export default function MissionControlPage() {
                 Recent Quarantine Events
               </h3>
               <p className="mb-4 text-sm text-slate-500">
-                Event history includes repeated findings across syncs. The total does not represent
-                distinct unresolved records.
+                Event history includes repeated findings across syncs. The total
+                does not represent distinct unresolved records.
               </p>
               {quarantineRecent.length > 0 ? (
                 <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
@@ -454,7 +472,10 @@ export default function MissionControlPage() {
                           {entry.reason_code}
                         </p>
                         <p className="truncate text-xs text-slate-500">
-                          {entry.message || entry.source_id || entry.source_type || DASH}
+                          {entry.message ||
+                            entry.source_id ||
+                            entry.source_type ||
+                            DASH}
                         </p>
                       </div>
                       <span className="shrink-0 text-xs text-slate-500">
@@ -464,14 +485,19 @@ export default function MissionControlPage() {
                   ))}
                 </div>
               ) : (
-                <EmptyState label="No quarantine events recorded." tone="success" />
+                <EmptyState
+                  label="No quarantine events recorded."
+                  tone="success"
+                />
               )}
             </section>
 
             <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2">
               <section className="rounded-xl border border-slate-200 bg-white p-4 md:p-6 shadow-sm">
                 <div className="mb-4 flex items-center justify-between gap-3">
-                  <h3 className="text-lg font-semibold text-slate-900">Sync History</h3>
+                  <h3 className="text-lg font-semibold text-slate-900">
+                    Sync History
+                  </h3>
                   {audit ? (
                     <span className="text-xs text-slate-500">
                       {formatCount(audit.total)} total runs
@@ -504,7 +530,9 @@ export default function MissionControlPage() {
                           {formatCount(entry.projected)} projected ·{" "}
                           {formatCount(entry.quarantined)} quarantined ·{" "}
                           {formatCount(entry.tombstoned)} tombstoned
-                          {entry.error_summary ? ` · ${entry.error_summary}` : ""}
+                          {entry.error_summary
+                            ? ` · ${entry.error_summary}`
+                            : ""}
                         </p>
                       </div>
                     ))}
@@ -516,7 +544,9 @@ export default function MissionControlPage() {
 
               <section className="rounded-xl border border-slate-200 bg-white p-4 md:p-6 shadow-sm">
                 <div className="mb-4 flex items-center justify-between gap-3">
-                  <h3 className="text-lg font-semibold text-slate-900">PR Status</h3>
+                  <h3 className="text-lg font-semibold text-slate-900">
+                    PR Status
+                  </h3>
                   {prStatus ? (
                     <span className="text-xs text-slate-500">
                       {formatCount(prStatus.total)} tracked
