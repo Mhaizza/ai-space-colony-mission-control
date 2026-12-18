@@ -25,7 +25,11 @@ from app.mission.workflow_read_projection import (
     observation_from_payload,
 )
 from app.mission.workflow_read_validation import WorkflowReadContext, evaluate_workflow_batch
-from app.mission.workflow_record import FULL_COMMIT_SHA, parse_artifact_ref
+from app.mission.workflow_record import (
+    FULL_COMMIT_SHA,
+    has_workflow_v2_marker,
+    parse_artifact_ref,
+)
 from app.models.mc_projection import McProjectionRecord, McQuarantine
 
 if TYPE_CHECKING:
@@ -57,7 +61,7 @@ async def derive_v2_projection(
         for r in rows
         if r.source_type == SourceType.GITHUB_ISSUE_COMMENT.value
         and isinstance(r.payload.get("body"), str)
-        and "ai-workflow-record:v2" in r.payload["body"]
+        and has_workflow_v2_marker(r.payload["body"])
     ]
     for row in comments:
         row.payload = {

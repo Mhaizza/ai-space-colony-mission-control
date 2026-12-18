@@ -27,6 +27,7 @@ from app.mission.workflow_read_policy import WorkflowReadPolicy
 from app.mission.workflow_read_projection import validate_v2_projection_annotation
 from app.mission.workflow_record import (
     has_workflow_record_marker,
+    has_workflow_v2_marker,
     parse_workflow_record_from_comment,
     parse_workflow_record_payload,
 )
@@ -342,7 +343,7 @@ def _workflow_record_summary(
     parsed = parse_workflow_record_from_comment(body if isinstance(body, str) else "")
     record = parsed.record
     parsed_ok = parsed.ok
-    if isinstance(body, str) and "ai-workflow-record:v2" in body:
+    if isinstance(body, str) and has_workflow_v2_marker(body):
         record, parsed_ok = None, False
         try:
             if (
@@ -404,7 +405,7 @@ async def get_workflow_summary(
         if isinstance(row.payload.get("body"), str)
         and (
             has_workflow_record_marker(row.payload["body"])
-            or "ai-workflow-record:v2" in row.payload["body"]
+            or has_workflow_v2_marker(row.payload["body"])
         )
     ]
     record_rows.sort(
