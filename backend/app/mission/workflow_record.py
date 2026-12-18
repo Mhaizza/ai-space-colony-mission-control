@@ -27,11 +27,21 @@ from app.mission.types import (
 FULL_COMMIT_SHA = re.compile(r"^[0-9a-f]{40}$")
 MARKER_PATTERN = re.compile(r"<!--\s*ai-workflow-record:v1\b([\s\S]*?)-->", re.MULTILINE)
 MARKER_START_PATTERN = re.compile(r"<!--\s*ai-workflow-record:v1\b")
+V2_MARKER_START_PATTERN = re.compile(r"<!--\s*ai-workflow-record:v2\b")
 
 
 def has_workflow_record_marker(comment_body: str) -> bool:
     """Detect machine-record intent, including an unclosed marker, but not prose mentions."""
     return MARKER_START_PATTERN.search(comment_body) is not None
+
+
+def has_workflow_v2_marker(comment_body: str) -> bool:
+    """Detect v2 record intent by its HTML-comment opener, like the v1 check.
+
+    An unclosed or malformed v2 marker still counts, so it is rejected visibly
+    instead of skipped. Prose or inline-code mentions of the v2 tag do not count.
+    """
+    return V2_MARKER_START_PATTERN.search(comment_body) is not None
 
 
 @dataclass(frozen=True, slots=True)

@@ -40,6 +40,7 @@ from app.mission.workflow_read_policy import WorkflowReadPolicy
 from app.mission.workflow_read_sync import derive_v2_projection
 from app.mission.workflow_record import (
     has_workflow_record_marker,
+    has_workflow_v2_marker,
     parse_workflow_record_from_comment,
 )
 from app.models.mc_projection import McProjectionRecord, McQuarantine, McSyncState
@@ -1027,7 +1028,7 @@ class GitHubSyncService:
             body = payload.get("body")
             if not isinstance(body, str) or not has_workflow_record_marker(body):
                 continue
-            if "ai-workflow-record:v2" in body:
+            if has_workflow_v2_marker(body):
                 continue  # Mixed versions never fall back to v1 authority.
             comment_id = payload.get("id")
             login = (payload.get("user") or {}).get("login")
