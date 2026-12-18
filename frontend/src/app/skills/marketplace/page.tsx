@@ -435,19 +435,28 @@ export default function SkillsMarketplacePage() {
   }
 
   // Go back to page 1 whenever the filters, page size, gateway or pack change.
-  // Starts as null so the first render resets too, as the old mount effect did.
+  // Both trackers start from the first render's values, so a ?page= from the
+  // URL survives the first load.
   const pageResetKey = JSON.stringify([
     normalizedCategory,
     normalizedRisk,
     normalizedSearch,
     pageSize,
-    resolvedGatewayId,
     selectedPackId,
   ]);
-  const [lastPageResetKey, setLastPageResetKey] = useState<string | null>(null);
+  const [lastPageResetKey, setLastPageResetKey] = useState(pageResetKey);
   if (lastPageResetKey !== pageResetKey) {
     setLastPageResetKey(pageResetKey);
     setCurrentPage(1);
+  }
+  // The gateway id is "" until the gateway list loads; that first load is not
+  // a change of gateway, so only a switch between two real gateways resets.
+  const [lastGatewayId, setLastGatewayId] = useState(resolvedGatewayId);
+  if (lastGatewayId !== resolvedGatewayId) {
+    setLastGatewayId(resolvedGatewayId);
+    if (lastGatewayId) {
+      setCurrentPage(1);
+    }
   }
 
   // Keep the page within range once the total is known.
