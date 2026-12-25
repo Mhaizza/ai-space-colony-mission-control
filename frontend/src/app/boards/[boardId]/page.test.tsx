@@ -23,11 +23,23 @@ const navigation = vi.hoisted(() => {
     params = new URLSearchParams(search);
     listeners.forEach((listener) => listener());
   };
+  // When delayed, replace() only queues the URL change until flush(), like a
+  // router transition that has not committed yet.
+  let delayed = false;
+  const queued: string[] = [];
   return {
     replace: vi.fn((url: string) => {
       const query = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
-      setSearch(query);
+      if (delayed) queued.push(query);
+      else setSearch(query);
     }),
+    setDelayed: (value: boolean) => {
+      delayed = value;
+      queued.length = 0;
+    },
+    flush: () => {
+      while (queued.length > 0) setSearch(queued.shift() as string);
+    },
     setSearch,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -39,6 +51,9 @@ const navigation = vi.hoisted(() => {
 
 const api = vi.hoisted(() => ({
   listComments: vi.fn(),
+  pageActive: false,
+  // Pushes one SSE event into the open task stream (set while it is open).
+  pushTaskEvent: null as ((payload: unknown) => void) | null,
 }));
 
 vi.mock("next/navigation", () => {
@@ -71,8 +86,8 @@ vi.mock("@/auth/clerk", () => ({
 }));
 
 vi.mock("@/hooks/usePageActive", () => ({
-  // Keeps the live SSE streams off; they are not part of this test.
-  usePageActive: () => false,
+  // Live SSE streams stay off unless a test turns them on.
+  usePageActive: () => api.pageActive,
 }));
 
 vi.mock("@/components/templates/DashboardShell", () => ({
@@ -156,16 +171,29 @@ vi.mock("@/api/generated/tasks/tasks", () => ({
   createTaskApiV1BoardsBoardIdTasksPost: vi.fn(),
   createTaskCommentApiV1BoardsBoardIdTasksTaskIdCommentsPost: vi.fn(),
   deleteTaskApiV1BoardsBoardIdTasksTaskIdDelete: vi.fn(),
-  streamTasksApiV1BoardsBoardIdTasksStreamGet: vi.fn(),
+  streamTasksApiV1BoardsBoardIdTasksStreamGet: vi.fn(async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        api.pushTaskEvent = (payload) =>
+          controller.enqueue(
+            encoder.encode(`event: task\ndata: ${JSON.stringify(payload)}\n\n`),
+          );
+      },
+    });
+    return { status: 200, data: new Response(body) };
+  }),
   updateTaskApiV1BoardsBoardIdTasksTaskIdPatch: vi.fn(),
 }));
 
 vi.mock("@/api/generated/agents/agents", () => ({
-  streamAgentsApiV1AgentsStreamGet: vi.fn(),
+  streamAgentsApiV1AgentsStreamGet: vi.fn(() => new Promise(() => {})),
 }));
 
 vi.mock("@/api/generated/approvals/approvals", () => ({
-  streamApprovalsApiV1BoardsBoardIdApprovalsStreamGet: vi.fn(),
+  streamApprovalsApiV1BoardsBoardIdApprovalsStreamGet: vi.fn(
+    () => new Promise(() => {}),
+  ),
   updateApprovalApiV1BoardsBoardIdApprovalsApprovalIdPatch: vi.fn(),
 }));
 
@@ -178,7 +206,9 @@ vi.mock("@/api/generated/activity/activity", () => ({
 
 vi.mock("@/api/generated/board-memory/board-memory", () => ({
   createBoardMemoryApiV1BoardsBoardIdMemoryPost: vi.fn(),
-  streamBoardMemoryApiV1BoardsBoardIdMemoryStreamGet: vi.fn(),
+  streamBoardMemoryApiV1BoardsBoardIdMemoryStreamGet: vi.fn(
+    () => new Promise(() => {}),
+  ),
 }));
 
 vi.mock("@/api/generated/organizations/organizations", () => ({
@@ -214,7 +244,10 @@ const settle = async () => {
 
 describe("/boards/[boardId] task comments", () => {
   beforeEach(() => {
+    navigation.setDelayed(false);
     navigation.setSearch("");
+    api.pageActive = false;
+    api.pushTaskEvent = null;
     navigation.replace.mockClear();
     api.listComments.mockReset();
     api.listComments.mockImplementation(async () => ({
@@ -281,5 +314,79 @@ describe("/boards/[boardId] task comments", () => {
     await settle();
 
     expect(commentCalls()).toEqual(["board-1/task-a", "board-1/task-b"]);
+  });
+
+  it("keeps B selected and loads it once when the URL lags behind A → B", async () => {
+    api.pageActive = true;
+    render(<BoardDetailPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "open Task A" }));
+    await waitFor(() =>
+      expect(navigation.getParams().get("taskId")).toBe("task-a"),
+    );
+    await waitFor(() => expect(api.pushTaskEvent).not.toBeNull());
+    await settle();
+
+    // Open B while router.replace() has not committed the URL yet.
+    navigation.setDelayed(true);
+    fireEvent.click(screen.getByRole("button", { name: "open Task B" }));
+    expect(navigation.getParams().get("taskId")).toBe("task-a");
+
+    // A live task update re-renders the board while the URL still says A.
+    await act(async () => {
+      api.pushTaskEvent?.({
+        type: "task.updated",
+        task: {
+          ...task("task-a", "Task A (edited)"),
+          updated_at: "2026-12-02T00:00:00Z",
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await screen.findByRole("button", { name: "open Task A (edited)" });
+    await settle();
+
+    // The router commits the URL change to B.
+    act(() => navigation.flush());
+    await waitFor(() =>
+      expect(navigation.getParams().get("taskId")).toBe("task-b"),
+    );
+    await settle();
+
+    expect(commentCalls()).toEqual(["board-1/task-a", "board-1/task-b"]);
+    expect(
+      screen.getByText("Task detail").nextElementSibling?.textContent,
+    ).toBe("Task B");
+  });
+
+  it("does not reopen a task closed before its URL update lands", async () => {
+    api.pageActive = true;
+    render(<BoardDetailPage />);
+    await screen.findByRole("button", { name: "open Task A" });
+    await waitFor(() => expect(api.pushTaskEvent).not.toBeNull());
+
+    navigation.setDelayed(true);
+    fireEvent.click(screen.getByRole("button", { name: "open Task A" }));
+    const header = screen.getByText("Task detail").parentElement?.parentElement;
+    const buttons = header?.querySelectorAll("button") ?? [];
+    fireEvent.click(buttons[buttons.length - 1] as HTMLElement);
+
+    await act(async () => {
+      api.pushTaskEvent?.({
+        type: "task.updated",
+        task: {
+          ...task("task-b", "Task B (edited)"),
+          updated_at: "2026-12-02T00:00:00Z",
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await screen.findByRole("button", { name: "open Task B (edited)" });
+
+    // The router commits both URL changes: open A, then close.
+    act(() => navigation.flush());
+    await settle();
+
+    expect(navigation.getParams().get("taskId")).toBeNull();
+    expect(commentCalls()).toEqual(["board-1/task-a"]);
   });
 });
