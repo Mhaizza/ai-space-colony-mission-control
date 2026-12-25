@@ -358,6 +358,80 @@ describe("/boards/[boardId] task comments", () => {
     ).toBe("Task B");
   });
 
+  it("ignores a slow comment response for a task the user has left", async () => {
+    // Each request waits until the test resolves it, so A can answer after B.
+    const pending = new Map<string, (items: unknown[]) => void>();
+    api.listComments.mockImplementation(
+      (_boardId: string, taskId: string) =>
+        new Promise((resolve) => {
+          pending.set(taskId, (items) =>
+            resolve({ status: 200, data: { items } }),
+          );
+        }),
+    );
+    const comment = (id: string, taskId: string, message: string) => ({
+      id,
+      task_id: taskId,
+      message,
+      agent_id: null,
+      created_at: "2026-12-01T00:00:00Z",
+    });
+
+    render(<BoardDetailPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "open Task A" }));
+    fireEvent.click(screen.getByRole("button", { name: "open Task B" }));
+    await waitFor(() => expect(pending.has("task-b")).toBe(true));
+
+    // B answers first, then A's late answer arrives.
+    await act(async () => {
+      pending.get("task-b")?.([comment("c-b", "task-b", "comment on B")]);
+    });
+    await screen.findByText("comment on B");
+    await act(async () => {
+      pending.get("task-a")?.([comment("c-a", "task-a", "comment on A")]);
+    });
+    await settle();
+
+    expect(
+      screen.getByText("Task detail").nextElementSibling?.textContent,
+    ).toBe("Task B");
+    expect(screen.getByText("comment on B")).toBeTruthy();
+    expect(screen.queryByText("comment on A")).toBeNull();
+  });
+
+  it("keeps showing loading for B when A's comments answer first", async () => {
+    const pending = new Map<string, (items: unknown[]) => void>();
+    api.listComments.mockImplementation(
+      (_boardId: string, taskId: string) =>
+        new Promise((resolve) => {
+          pending.set(taskId, (items) =>
+            resolve({ status: 200, data: { items } }),
+          );
+        }),
+    );
+
+    render(<BoardDetailPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "open Task A" }));
+    fireEvent.click(screen.getByRole("button", { name: "open Task B" }));
+    await waitFor(() => expect(pending.has("task-b")).toBe(true));
+
+    await act(async () => {
+      pending.get("task-a")?.([
+        {
+          id: "c-a",
+          task_id: "task-a",
+          message: "comment on A",
+          agent_id: null,
+          created_at: "2026-12-01T00:00:00Z",
+        },
+      ]);
+    });
+    await settle();
+
+    expect(screen.getByText("Loading comments…")).toBeTruthy();
+    expect(screen.queryByText("comment on A")).toBeNull();
+  });
+
   it("does not reopen a task closed before its URL update lands", async () => {
     api.pageActive = true;
     render(<BoardDetailPage />);
