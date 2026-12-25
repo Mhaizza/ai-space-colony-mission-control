@@ -51,6 +51,7 @@ const navigation = vi.hoisted(() => {
 
 const api = vi.hoisted(() => ({
   listComments: vi.fn(),
+  createComment: vi.fn(),
   pageActive: false,
   // Pushes one SSE event into the open task stream (set while it is open).
   pushTaskEvent: null as ((payload: unknown) => void) | null,
@@ -119,7 +120,18 @@ vi.mock("@/components/organisms/TaskBoard", () => ({
 }));
 
 vi.mock("@/components/BoardChatComposer", () => ({
-  BoardChatComposer: () => null,
+  // A button per composer that sends a fixed message, named by placeholder.
+  BoardChatComposer: ({
+    placeholder,
+    onSend,
+  }: {
+    placeholder?: string;
+    onSend: (message: string) => Promise<boolean>;
+  }) => (
+    <button type="button" onClick={() => void onSend("new comment")}>
+      send {placeholder}
+    </button>
+  ),
 }));
 
 vi.mock("@/components/atoms/Markdown", () => ({
@@ -169,7 +181,7 @@ vi.mock("@/api/generated/boards/boards", () => ({
 vi.mock("@/api/generated/tasks/tasks", () => ({
   listTaskCommentsApiV1BoardsBoardIdTasksTaskIdCommentsGet: api.listComments,
   createTaskApiV1BoardsBoardIdTasksPost: vi.fn(),
-  createTaskCommentApiV1BoardsBoardIdTasksTaskIdCommentsPost: vi.fn(),
+  createTaskCommentApiV1BoardsBoardIdTasksTaskIdCommentsPost: api.createComment,
   deleteTaskApiV1BoardsBoardIdTasksTaskIdDelete: vi.fn(),
   streamTasksApiV1BoardsBoardIdTasksStreamGet: vi.fn(async () => {
     const encoder = new TextEncoder();
@@ -250,6 +262,7 @@ describe("/boards/[boardId] task comments", () => {
     api.pushTaskEvent = null;
     navigation.replace.mockClear();
     api.listComments.mockReset();
+    api.createComment.mockReset();
     api.listComments.mockImplementation(async () => ({
       status: 200,
       data: { items: [] },
@@ -430,6 +443,77 @@ describe("/boards/[boardId] task comments", () => {
 
     expect(screen.getByText("Loading comments…")).toBeTruthy();
     expect(screen.queryByText("comment on A")).toBeNull();
+  });
+
+  it("keeps a comment posted on A out of B when B opens before it is saved", async () => {
+    let finishPost: (() => void) | null = null;
+    api.createComment.mockImplementation(
+      (_boardId: string, taskId: string, body: { message: string }) =>
+        new Promise((resolve) => {
+          finishPost = () =>
+            resolve({
+              status: 200,
+              data: {
+                id: "c-new",
+                task_id: taskId,
+                message: body.message,
+                agent_id: null,
+                created_at: "2026-12-02T00:00:00Z",
+              },
+            });
+        }),
+    );
+
+    render(<BoardDetailPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "open Task A" }));
+    await settle();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^send Write a message for the assigned agent/,
+      }),
+    );
+    expect(api.createComment).toHaveBeenCalledWith("board-1", "task-a", {
+      message: "new comment",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "open Task B" }));
+    await settle();
+    await act(async () => {
+      finishPost?.();
+    });
+    await settle();
+
+    expect(
+      screen.getByText("Task detail").nextElementSibling?.textContent,
+    ).toBe("Task B");
+    expect(screen.queryByText("new comment")).toBeNull();
+    expect(screen.getByText("No comments yet.")).toBeTruthy();
+  });
+
+  it("shows a comment posted on the open task", async () => {
+    api.createComment.mockImplementation(
+      async (_boardId: string, taskId: string, body: { message: string }) => ({
+        status: 200,
+        data: {
+          id: "c-new",
+          task_id: taskId,
+          message: body.message,
+          agent_id: null,
+          created_at: "2026-12-02T00:00:00Z",
+        },
+      }),
+    );
+
+    render(<BoardDetailPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "open Task A" }));
+    await settle();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /^send Write a message for the assigned agent/,
+      }),
+    );
+
+    expect(await screen.findByText("new comment")).toBeTruthy();
   });
 
   it("does not reopen a task closed before its URL update lands", async () => {

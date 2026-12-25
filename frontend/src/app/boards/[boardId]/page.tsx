@@ -2739,22 +2739,28 @@ export default function BoardDetailPage() {
       setPostCommentError("Write a message before sending.");
       return false;
     }
+    const taskId = selectedTask.id;
+    // The user may open another task before the post finishes; the result
+    // then belongs to a list or composer that is no longer on screen.
+    const isTaskStillOpen = () => selectedTaskIdRef.current === taskId;
     setIsPostingComment(true);
     setPostCommentError(null);
     try {
       const result =
         await createTaskCommentApiV1BoardsBoardIdTasksTaskIdCommentsPost(
           boardId,
-          selectedTask.id,
+          taskId,
           { message: trimmed },
         );
       if (result.status !== 200) throw new Error("Unable to send message.");
       const created = result.data;
-      setComments((prev) => mergeCommentsById([created], prev));
+      if (isTaskStillOpen()) {
+        setComments((prev) => mergeCommentsById([created], prev));
+      }
       return true;
     } catch (err) {
       const message = formatActionError(err, "Unable to send message.");
-      setPostCommentError(message);
+      if (isTaskStillOpen()) setPostCommentError(message);
       pushToast(message);
       return false;
     } finally {
