@@ -243,6 +243,20 @@ const toLiveFeedFromComment = (comment: TaskCommentRead): LiveFeedItem => ({
   event_type: "task.comment",
 });
 
+// ?taskId= values the URL is expected to show, in order, while this page's
+// router.replace() calls have not reached the URL yet. The first entry is the
+// value the URL showed when they started; the last is where it will end.
+type PendingTaskUrl = readonly (string | null)[];
+
+const nextPendingTaskUrl = (
+  pending: PendingTaskUrl | null,
+  target: string | null,
+  taskIdInUrl: string | null,
+): PendingTaskUrl => {
+  const expected = pending ?? [taskIdInUrl];
+  return expected.at(-1) === target ? expected : [...expected, target];
+};
+
 const mergeCommentsById = (...collections: TaskComment[][]): TaskComment[] => {
   const byId = new Map<string, TaskComment>();
   for (const collection of collections) {
@@ -859,6 +873,7 @@ export default function BoardDetailPage() {
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskIdRef = useRef<string | null>(null);
   const openedTaskIdFromUrlRef = useRef<string | null>(null);
+  const pendingTaskUrlRef = useRef<PendingTaskUrl | null>(null);
   const [comments, setComments] = useState<TaskComment[]>([]);
   const [highlightedCommentId, setHighlightedCommentId] = useState<
     string | null
@@ -2445,7 +2460,9 @@ export default function BoardDetailPage() {
       const targetCommentId = preserveCommentTarget
         ? currentCommentIdFromUrl
         : null;
+      const pendingTaskUrl = pendingTaskUrlRef.current;
       if (
+        pendingTaskUrl !== null ||
         currentTaskIdFromUrl !== fullTask.id ||
         currentCommentIdFromUrl !== targetCommentId
       ) {
@@ -2456,6 +2473,17 @@ export default function BoardDetailPage() {
           },
         );
       }
+      // This open already covers the ?taskId= it puts in the URL. Until the
+      // URL shows it, the deep link effect below waits instead of reopening a
+      // task from the old URL (and loading its comments again).
+      if (pendingTaskUrl !== null || currentTaskIdFromUrl !== fullTask.id) {
+        pendingTaskUrlRef.current = nextPendingTaskUrl(
+          pendingTaskUrl,
+          fullTask.id,
+          currentTaskIdFromUrl,
+        );
+      }
+      openedTaskIdFromUrlRef.current = fullTask.id;
       selectedTaskIdRef.current = fullTask.id;
       setSelectedTask(fullTask);
       setIsDetailOpen(true);
@@ -2516,6 +2544,23 @@ export default function BoardDetailPage() {
 
   useEffect(() => {
     if (!hasLoadedBoardSnapshot) return;
+    const pendingTaskUrl = pendingTaskUrlRef.current;
+    if (pendingTaskUrl) {
+      const step = pendingTaskUrl.indexOf(taskIdFromUrl);
+      if (step === pendingTaskUrl.length - 1) {
+        // The URL caught up with what this page already opened or closed.
+        pendingTaskUrlRef.current = null;
+        openedTaskIdFromUrlRef.current = taskIdFromUrl;
+        return;
+      }
+      if (step !== -1) {
+        // The URL still shows an earlier value: wait for router.replace().
+        pendingTaskUrlRef.current = pendingTaskUrl.slice(step);
+        return;
+      }
+      // The URL moved somewhere this page did not ask for (back/forward).
+      pendingTaskUrlRef.current = null;
+    }
     if (!taskIdFromUrl) {
       openedTaskIdFromUrlRef.current = null;
       return;
@@ -2609,10 +2654,23 @@ export default function BoardDetailPage() {
 
   const closeComments = () => {
     openedTaskIdFromUrlRef.current = null;
-    if (searchParams.get("taskId") || searchParams.get("commentId")) {
+    const currentTaskIdFromUrl = searchParams.get("taskId");
+    const pendingTaskUrl = pendingTaskUrlRef.current;
+    if (
+      pendingTaskUrl !== null ||
+      currentTaskIdFromUrl ||
+      searchParams.get("commentId")
+    ) {
       router.replace(buildUrlWithTaskAndComment(null, null), {
         scroll: false,
       });
+    }
+    if (pendingTaskUrl !== null || currentTaskIdFromUrl) {
+      pendingTaskUrlRef.current = nextPendingTaskUrl(
+        pendingTaskUrl,
+        null,
+        currentTaskIdFromUrl,
+      );
     }
     setIsDetailOpen(false);
     selectedTaskIdRef.current = null;
