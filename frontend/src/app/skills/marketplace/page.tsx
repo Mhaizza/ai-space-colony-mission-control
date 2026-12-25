@@ -145,12 +145,45 @@ function parsePageSizeParam(value: string | null) {
   return MARKETPLACE_DEFAULT_PAGE_SIZE;
 }
 
+/** Filters and pagination as the URL describes them, already normalized. */
+function readMarketplaceUrlState(searchParams: {
+  get(name: string): string | null;
+}) {
+  return {
+    search: searchParams.get("search") ?? "",
+    category:
+      (searchParams.get("category") ?? "all").trim().toLowerCase() || "all",
+    risk: (searchParams.get("risk") ?? "safe").trim().toLowerCase() || "safe",
+    page: parsePositiveIntParam(searchParams.get("page"), 1),
+    pageSize: parsePageSizeParam(searchParams.get("limit")),
+    packId: searchParams.get("packId"),
+  };
+}
+
+/** Changing any of these sends the list back to page 1. */
+function buildPageResetKey(state: {
+  category: string;
+  risk: string;
+  search: string;
+  pageSize: number;
+  packId: string | null;
+}) {
+  return JSON.stringify([
+    state.category,
+    state.risk,
+    state.search.trim(),
+    state.pageSize,
+    state.packId,
+  ]);
+}
+
 /**
  * Skills Marketplace admin page.
  *
  * Data-flow notes:
  * - URL query params are treated as the shareable source-of-truth for filters
- *   and pagination (we mirror local state -> URL via `router.replace`).
+ *   and pagination (we mirror local state -> URL via `router.replace`, and read
+ *   the URL back into local state after browser back/forward).
  * - We keep a *separate* query (without pagination) for building filter option
  *   lists (categories/risks) so options don't disappear just because the current
  *   page is filtered/paginated.
@@ -178,22 +211,16 @@ export default function SkillsMarketplacePage() {
   const [installingGatewayId, setInstallingGatewayId] = useState<string | null>(
     null,
   );
-  const initialSearch = searchParams.get("search") ?? "";
-  const initialCategory = (searchParams.get("category") ?? "all")
-    .trim()
-    .toLowerCase();
-  const initialRisk = (searchParams.get("risk") ?? "safe").trim().toLowerCase();
-  const initialPage = parsePositiveIntParam(searchParams.get("page"), 1);
-  const initialPageSize = parsePageSizeParam(searchParams.get("limit"));
-  const [searchTerm, setSearchTerm] = useState(initialSearch);
+  const initialUrlState = readMarketplaceUrlState(searchParams);
+  const [searchTerm, setSearchTerm] = useState(initialUrlState.search);
   const [selectedCategory, setSelectedCategory] = useState<string>(
-    initialCategory || "all",
+    initialUrlState.category,
   );
   const [selectedRisk, setSelectedRisk] = useState<string>(
-    initialRisk || "safe",
+    initialUrlState.risk,
   );
-  const [currentPage, setCurrentPage] = useState(initialPage);
-  const [pageSize, setPageSize] = useState(initialPageSize);
+  const [currentPage, setCurrentPage] = useState(initialUrlState.page);
+  const [pageSize, setPageSize] = useState(initialUrlState.pageSize);
 
   const { sorting, onSortingChange } = useUrlSorting({
     allowedColumnIds: MARKETPLACE_SKILLS_SORTABLE_COLUMNS,
@@ -437,15 +464,42 @@ export default function SkillsMarketplacePage() {
   // Go back to page 1 whenever the filters, page size, gateway or pack change.
   // Both trackers start from the first render's values, so a ?page= from the
   // URL survives the first load.
-  const pageResetKey = JSON.stringify([
-    normalizedCategory,
-    normalizedRisk,
-    normalizedSearch,
+  const pageResetKey = buildPageResetKey({
+    category: normalizedCategory,
+    risk: normalizedRisk,
+    search: normalizedSearch,
     pageSize,
-    selectedPackId,
-  ]);
+    packId: selectedPackId,
+  });
   const [lastPageResetKey, setLastPageResetKey] = useState(pageResetKey);
-  if (lastPageResetKey !== pageResetKey) {
+
+  // Browser back/forward: the browser fires popstate, then Next updates
+  // useSearchParams. Once both point at the same URL, take the filters and
+  // page from it, and skip the page-1 reset for that change. Our own
+  // router.replace calls fire no popstate, so a URL that lags behind typing is
+  // never read back into the search box.
+  const [popstateQuery, setPopstateQuery] = useState<string | null>(null);
+  useEffect(() => {
+    const onPopState = () => {
+      setPopstateQuery(new URLSearchParams(window.location.search).toString());
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+  const isFollowingUrl =
+    popstateQuery !== null && popstateQuery === searchParams.toString();
+  if (isFollowingUrl) {
+    const fromUrl = readMarketplaceUrlState(searchParams);
+    setPopstateQuery(null);
+    setSearchTerm(fromUrl.search);
+    setSelectedCategory(fromUrl.category);
+    setSelectedRisk(fromUrl.risk);
+    setPageSize(fromUrl.pageSize);
+    setCurrentPage(fromUrl.page);
+    setLastPageResetKey(buildPageResetKey(fromUrl));
+  }
+
+  if (!isFollowingUrl && lastPageResetKey !== pageResetKey) {
     setLastPageResetKey(pageResetKey);
     setCurrentPage(1);
   }
@@ -460,7 +514,11 @@ export default function SkillsMarketplacePage() {
   }
 
   // Keep the page within range once the total is known.
-  if (totalCountInfo.hasKnownTotal && currentPage > totalPages) {
+  if (
+    !isFollowingUrl &&
+    totalCountInfo.hasKnownTotal &&
+    currentPage > totalPages
+  ) {
     setCurrentPage(totalPages);
   }
 
