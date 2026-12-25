@@ -63,6 +63,19 @@ const buildQuestionSession = (question: string): BoardOnboardingRead => ({
   updated_at: "2026-02-15T00:00:00Z",
 });
 
+// Render inside an async act() so the mocked start/poll requests resolve, and
+// React runs the effects of the commit they cause, before the test goes on.
+// Without it the test can see the question in the DOM while React still has
+// that commit's effects queued (a slow CI runner makes React yield there), so
+// a click or a timer advance runs against effects that are about to change.
+const renderChatAndSettle = async () => {
+  await act(async () => {
+    render(
+      <BoardOnboardingChat boardId="board-1" onConfirmed={() => undefined} />,
+    );
+  });
+};
+
 describe("BoardOnboardingChat polling", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -81,9 +94,7 @@ describe("BoardOnboardingChat polling", () => {
     startOnboardingMock.mockResolvedValue({ status: 200, data: session });
     getOnboardingMock.mockResolvedValue({ status: 200, data: session });
 
-    render(
-      <BoardOnboardingChat boardId="board-1" onConfirmed={() => undefined} />,
-    );
+    await renderChatAndSettle();
 
     await screen.findByText("What should we prioritize?");
     await waitFor(() => {
@@ -105,11 +116,12 @@ describe("BoardOnboardingChat polling", () => {
     getOnboardingMock.mockResolvedValue({ status: 200, data: session });
     answerOnboardingMock.mockResolvedValue({ status: 200, data: session });
 
-    render(
-      <BoardOnboardingChat boardId="board-1" onConfirmed={() => undefined} />,
-    );
+    await renderChatAndSettle();
 
     await screen.findByText("Pick a style");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Option A" })).toBeEnabled();
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Option A" }));
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
