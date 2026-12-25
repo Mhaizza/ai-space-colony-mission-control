@@ -2456,6 +2456,10 @@ export default function BoardDetailPage() {
           },
         );
       }
+      // This open already covers the ?taskId= it puts in the URL, so the deep
+      // link effect below must not open the same task (and load its comments)
+      // a second time once the URL updates.
+      openedTaskIdFromUrlRef.current = fullTask.id;
       selectedTaskIdRef.current = fullTask.id;
       setSelectedTask(fullTask);
       setIsDetailOpen(true);
