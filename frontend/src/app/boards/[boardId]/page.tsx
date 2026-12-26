@@ -872,6 +872,9 @@ export default function BoardDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const selectedTaskIdRef = useRef<string | null>(null);
+  // Counts comment loads, so a slow answer for an earlier load (or for a task
+  // that is no longer open) cannot replace the comments shown now.
+  const commentsRequestIdRef = useRef(0);
   const openedTaskIdFromUrlRef = useRef<string | null>(null);
   const pendingTaskUrlRef = useRef<PendingTaskUrl | null>(null);
   const [comments, setComments] = useState<TaskComment[]>([]);
@@ -2422,6 +2425,10 @@ export default function BoardDetailPage() {
   const loadComments = useCallback(
     async (taskId: string) => {
       if (!isSignedIn || !boardId) return;
+      const requestId = ++commentsRequestIdRef.current;
+      const isCurrentRequest = () =>
+        commentsRequestIdRef.current === requestId &&
+        selectedTaskIdRef.current === taskId;
       setIsCommentsLoading(true);
       setCommentsError(null);
       try {
@@ -2430,14 +2437,16 @@ export default function BoardDetailPage() {
             boardId,
             taskId,
           );
+        if (!isCurrentRequest()) return;
         if (result.status !== 200) throw new Error("Unable to load comments.");
         setComments(mergeCommentsById(result.data.items ?? []));
       } catch (err) {
+        if (!isCurrentRequest()) return;
         setCommentsError(
           err instanceof Error ? err.message : "Something went wrong.",
         );
       } finally {
-        setIsCommentsLoading(false);
+        if (isCurrentRequest()) setIsCommentsLoading(false);
       }
     },
     [boardId, isSignedIn],
@@ -2730,22 +2739,28 @@ export default function BoardDetailPage() {
       setPostCommentError("Write a message before sending.");
       return false;
     }
+    const taskId = selectedTask.id;
+    // The user may open another task before the post finishes; the result
+    // then belongs to a list or composer that is no longer on screen.
+    const isTaskStillOpen = () => selectedTaskIdRef.current === taskId;
     setIsPostingComment(true);
     setPostCommentError(null);
     try {
       const result =
         await createTaskCommentApiV1BoardsBoardIdTasksTaskIdCommentsPost(
           boardId,
-          selectedTask.id,
+          taskId,
           { message: trimmed },
         );
       if (result.status !== 200) throw new Error("Unable to send message.");
       const created = result.data;
-      setComments((prev) => mergeCommentsById([created], prev));
+      if (isTaskStillOpen()) {
+        setComments((prev) => mergeCommentsById([created], prev));
+      }
       return true;
     } catch (err) {
       const message = formatActionError(err, "Unable to send message.");
-      setPostCommentError(message);
+      if (isTaskStillOpen()) setPostCommentError(message);
       pushToast(message);
       return false;
     } finally {
