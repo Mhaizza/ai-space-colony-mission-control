@@ -160,6 +160,39 @@ function readMarketplaceUrlState(searchParams: {
   };
 }
 
+/**
+ * The query a click is about to navigate this tab to, when the click is on a
+ * link to this same page (the sidebar or user menu, say); otherwise null.
+ * Clicks that open a new tab or window, or download, leave this tab alone.
+ */
+function readSamePageLinkQuery(event: MouseEvent, pathname: string) {
+  if (
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  ) {
+    return null;
+  }
+  const anchor =
+    event.target instanceof Element ? event.target.closest("a[href]") : null;
+  if (!(anchor instanceof HTMLAnchorElement)) {
+    return null;
+  }
+  if (
+    (anchor.target && anchor.target !== "_self") ||
+    anchor.hasAttribute("download")
+  ) {
+    return null;
+  }
+  const url = new URL(anchor.href, window.location.href);
+  if (url.origin !== window.location.origin || url.pathname !== pathname) {
+    return null;
+  }
+  return url.searchParams.toString();
+}
+
 /** Changing any of these sends the list back to page 1. */
 function buildPageResetKey(state: {
   category: string;
@@ -183,7 +216,8 @@ function buildPageResetKey(state: {
  * Data-flow notes:
  * - URL query params are treated as the shareable source-of-truth for filters
  *   and pagination (we mirror local state -> URL via `router.replace`, and read
- *   the URL back into local state after browser back/forward).
+ *   the URL back into local state after browser back/forward or a link to this
+ *   page with another query).
  * - We keep a *separate* query (without pagination) for building filter option
  *   lists (categories/risks) so options don't disappear just because the current
  *   page is filtered/paginated.
@@ -473,24 +507,38 @@ export default function SkillsMarketplacePage() {
   });
   const [lastPageResetKey, setLastPageResetKey] = useState(pageResetKey);
 
-  // Browser back/forward: the browser fires popstate, then Next updates
-  // useSearchParams. Once both point at the same URL, take the filters and
-  // page from it, and skip the page-1 reset for that change. Our own
-  // router.replace calls fire no popstate, so a URL that lags behind typing is
-  // never read back into the search box.
-  const [popstateQuery, setPopstateQuery] = useState<string | null>(null);
+  // Browser back/forward, or a click on a link to this page with another
+  // query (the sidebar or user menu): the browser fires popstate, or the
+  // click names the query, then Next updates useSearchParams. Once both point
+  // at the same URL, take the filters and page from it, and skip the page-1
+  // reset for that change. Our own router.replace calls are neither, so a URL
+  // that lags behind typing is never read back into the search box.
+  const [navigationQuery, setNavigationQuery] = useState<string | null>(null);
   useEffect(() => {
     const onPopState = () => {
-      setPopstateQuery(new URLSearchParams(window.location.search).toString());
+      setNavigationQuery(
+        new URLSearchParams(window.location.search).toString(),
+      );
+    };
+    // Capture phase: Next's <Link> cancels the click before it bubbles up.
+    const onClick = (event: MouseEvent) => {
+      const linkQuery = readSamePageLinkQuery(event, pathname);
+      if (linkQuery !== null) {
+        setNavigationQuery(linkQuery);
+      }
     };
     window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, [pathname]);
   const isFollowingUrl =
-    popstateQuery !== null && popstateQuery === searchParams.toString();
+    navigationQuery !== null && navigationQuery === searchParams.toString();
   if (isFollowingUrl) {
     const fromUrl = readMarketplaceUrlState(searchParams);
-    setPopstateQuery(null);
+    setNavigationQuery(null);
     setSearchTerm(fromUrl.search);
     setSelectedCategory(fromUrl.category);
     setSelectedRisk(fromUrl.risk);

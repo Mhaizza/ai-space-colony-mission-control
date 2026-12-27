@@ -278,3 +278,112 @@ describe("/skills/marketplace follows browser back/forward", () => {
     expect(lastListParams()).toMatchObject({ search: "de" });
   });
 });
+
+/**
+ * A link elsewhere on screen (the sidebar or the user menu) that points at this
+ * page with another query. Next's <Link> cancels the browser navigation and
+ * calls router.push, which fires no popstate; then Next updates
+ * useSearchParams. Both steps are simulated in that order.
+ */
+const SamePageLink = ({ href }: { href: string }) => (
+  <a href={href} onClick={(event) => event.preventDefault()}>
+    Skills marketplace
+  </a>
+);
+
+const renderWithLink = (href: string) =>
+  render(
+    <>
+      <SamePageLink href={href} />
+      <SkillsMarketplacePage />
+    </>,
+  );
+
+const clickLinkTo = (
+  search: string,
+  href: string,
+  rerender: (ui: React.ReactElement) => void,
+  init?: MouseEventInit,
+) => {
+  fireEvent.click(
+    screen.getByRole("link", { name: "Skills marketplace" }),
+    init,
+  );
+  navigation.search = search;
+  rerender(
+    <>
+      <SamePageLink href={href} />
+      <SkillsMarketplacePage />
+    </>,
+  );
+};
+
+describe("/skills/marketplace follows links that change the query on the same page", () => {
+  beforeEach(() => {
+    navigation.replace.mockClear();
+    api.skillsParams.length = 0;
+    api.gateways = [{ id: "gw-1", name: "Gateway 1" }];
+  });
+
+  afterEach(() => {
+    cleanup();
+    api.gateways = [];
+  });
+
+  it("clears the filters and page when a link points at the bare page", () => {
+    navigation.search = "search=deploy&risk=high&page=3";
+    const { rerender } = renderWithLink("/skills/marketplace");
+    expect(screen.getByPlaceholderText(/search/i)).toHaveValue("deploy");
+    expect(screen.getByText("Page 3")).toBeInTheDocument();
+
+    clickLinkTo("", "/skills/marketplace", rerender);
+
+    expect(screen.getByPlaceholderText(/search/i)).toHaveValue("");
+    expect(screen.getByText("Page 1")).toBeInTheDocument();
+    expect(lastListParams()).toMatchObject({ offset: 0, risk: "safe" });
+    expect(lastListParams()).not.toHaveProperty("search");
+    // The page never writes its old filters back over the URL it moved to.
+    expect(replacedUrls()).toEqual([]);
+  });
+
+  it("shows the page and filters the link points at", () => {
+    navigation.search = "page=5";
+    const href = "/skills/marketplace?search=browser&limit=50&page=2";
+    const { rerender } = renderWithLink(href);
+
+    clickLinkTo("search=browser&limit=50&page=2", href, rerender);
+
+    expect(screen.getByPlaceholderText(/search/i)).toHaveValue("browser");
+    expect(screen.getByText("Page 2")).toBeInTheDocument();
+    expect(lastListParams()).toMatchObject({
+      search: "browser",
+      limit: 50,
+      offset: 50,
+    });
+    expect(replacedUrls()).toEqual([]);
+  });
+
+  it("ignores a link opened in a new tab", () => {
+    navigation.search = "search=deploy";
+    const { rerender } = renderWithLink("/skills/marketplace");
+
+    // A Ctrl+click opens a new tab, so this tab's URL does not change.
+    clickLinkTo("search=deploy", "/skills/marketplace", rerender, {
+      ctrlKey: true,
+    });
+    // Later the user clears the search box and types again; the URL from
+    // clearing the box arrives late, with no popstate.
+    const searchBox = screen.getByPlaceholderText(/search/i);
+    fireEvent.change(searchBox, { target: { value: "" } });
+    fireEvent.change(searchBox, { target: { value: "x" } });
+    navigation.search = "";
+    rerender(
+      <>
+        <SamePageLink href="/skills/marketplace" />
+        <SkillsMarketplacePage />
+      </>,
+    );
+
+    expect(screen.getByPlaceholderText(/search/i)).toHaveValue("x");
+  });
+});
