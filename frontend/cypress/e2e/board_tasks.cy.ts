@@ -31,7 +31,9 @@ describe("/boards/:id task board", () => {
     cy.intercept("GET", `${apiBase}/boards/*/memory/stream*`, emptySse).as(
       "memoryStream",
     );
-    cy.intercept("GET", `${apiBase}/agents/stream*`, emptySse).as("agentsStream");
+    cy.intercept("GET", `${apiBase}/agents/stream*`, emptySse).as(
+      "agentsStream",
+    );
   }
 
   function openEditTaskDialog() {
@@ -39,7 +41,9 @@ describe("/boards/:id task board", () => {
       .should("be.visible")
       .and("not.be.disabled")
       .click();
-    cy.get('[aria-label="Edit task"]', { timeout: 20_000 }).should("be.visible");
+    cy.get('[aria-label="Edit task"]', { timeout: 20_000 }).should(
+      "be.visible",
+    );
   }
 
   it("auth negative: signed-out user is shown local auth login", () => {
@@ -82,9 +86,7 @@ describe("/boards/:id task board", () => {
 
     cy.intercept("GET", `${apiBase}/organizations/me/list*`, {
       statusCode: 200,
-      body: [
-        { id: "o1", name: "Personal", role: "owner", is_active: true },
-      ],
+      body: [{ id: "o1", name: "Personal", role: "owner", is_active: true }],
     }).as("organizations");
 
     cy.intercept("GET", `${apiBase}/tags*`, {

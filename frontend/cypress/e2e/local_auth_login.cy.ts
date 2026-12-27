@@ -32,7 +32,9 @@ describe("Local auth login", () => {
     cy.intercept("GET", "**/api/v1/boards*", {
       statusCode: 200,
       body: {
-        items: [{ id: "b1", name: "Testing", updated_at: "2026-02-07T00:00:00Z" }],
+        items: [
+          { id: "b1", name: "Testing", updated_at: "2026-02-07T00:00:00Z" },
+        ],
       },
     }).as("boardsList");
 

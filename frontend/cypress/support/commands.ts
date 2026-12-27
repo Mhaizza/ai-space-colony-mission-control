@@ -15,13 +15,16 @@ Cypress.Commands.add("waitForAppLoaded", () => {
   }).should("have.attr", "aria-hidden", "true");
 });
 
-Cypress.Commands.add("loginWithLocalAuth", (token = DEFAULT_LOCAL_AUTH_TOKEN) => {
-  cy.visit("/", {
-    onBeforeLoad(win) {
-      win.sessionStorage.setItem(LOCAL_AUTH_STORAGE_KEY, token);
-    },
-  });
-});
+Cypress.Commands.add(
+  "loginWithLocalAuth",
+  (token = DEFAULT_LOCAL_AUTH_TOKEN) => {
+    cy.visit("/", {
+      onBeforeLoad(win) {
+        win.sessionStorage.setItem(LOCAL_AUTH_STORAGE_KEY, token);
+      },
+    });
+  },
+);
 
 Cypress.Commands.add("logoutLocalAuth", () => {
   cy.visit("/", {
