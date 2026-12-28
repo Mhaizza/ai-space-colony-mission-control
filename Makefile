@@ -40,7 +40,7 @@ backend-format: ## Format backend (isort + black)
 
 .PHONY: frontend-format
 frontend-format: frontend-tooling ## Format frontend (prettier)
-	$(NODE_WRAP) --cwd $(FRONTEND_DIR) npx prettier --write "src/**/*.{ts,tsx,js,jsx,json,css,md}" "*.{ts,js,json,md,mdx}"
+	$(NODE_WRAP) --cwd $(FRONTEND_DIR) npx prettier --write "src/**/*.{ts,tsx,js,jsx,json,css,md}" "cypress/**/*.{ts,tsx,js,jsx,json}" "*.{ts,js,json,md,mdx}"
 
 .PHONY: format-check
 format-check: backend-format-check frontend-format-check ## Check formatting (no changes)
@@ -52,7 +52,7 @@ backend-format-check: ## Check backend formatting (isort + black)
 
 .PHONY: frontend-format-check
 frontend-format-check: frontend-tooling ## Check frontend formatting (prettier)
-	$(NODE_WRAP) --cwd $(FRONTEND_DIR) npx prettier --check "src/**/*.{ts,tsx,js,jsx,json,css,md}" "*.{ts,js,json,md,mdx}"
+	$(NODE_WRAP) --cwd $(FRONTEND_DIR) npx prettier --check "src/**/*.{ts,tsx,js,jsx,json,css,md}" "cypress/**/*.{ts,tsx,js,jsx,json}" "*.{ts,js,json,md,mdx}"
 
 .PHONY: lint
 lint: backend-lint frontend-lint docs-lint ## Lint backend + frontend + docs
