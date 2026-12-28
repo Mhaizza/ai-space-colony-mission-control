@@ -74,6 +74,25 @@ cd frontend
 npm run e2e
 ```
 
+If the frontend runs with `npm run dev` instead of the compose stack, you can
+warm it up first. `next dev` compiles each route on its first request, so
+without a warm-up that compile time counts against the first spec that visits
+the route:
+
+```bash
+cd frontend
+npm run e2e:warm   # requests every route the suite visits, prints timings
+npm run e2e
+```
+
+`e2e:warm` exits 1 and names the route if a route or one of its assets fails.
+It only requests paths on a loopback dev server (`--base-url` or
+`CYPRESS_BASE_URL` must be `localhost`, `127.0.0.1` or `[::1]`). The route list
+lives in `frontend/scripts/warm-dev-routes.mjs`; a unit test fails when a spec
+visits a route that is not on it. Warming does not fix the page-load stall in
+Cypress's Chrome network path described below; for local mock runs, use
+`npm run e2e:local-http1` after the warm-up.
+
 Or run interactively:
 
 ```bash
