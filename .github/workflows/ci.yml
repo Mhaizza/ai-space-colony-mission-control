@@ -108,6 +108,9 @@ jobs:
           make backend-lint
           make backend-coverage
 
+      - name: Check frontend formatting
+        run: make frontend-format-check
+
       - name: Run frontend checks
         env:
           # Keep CI builds deterministic.
