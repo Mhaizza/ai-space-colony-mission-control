@@ -2,7 +2,7 @@
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -10,9 +10,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   E2E_ROUTES,
+  connectHost,
   findAssets,
   parseArgs,
   run,
+  sameOriginUrl,
+  waitForServer,
   warmRoute,
 } from "./warm-dev-routes.mjs";
 
@@ -119,14 +122,21 @@ describe("parseArgs", () => {
     }
   });
 
-  it.each(["//example.com/x", "https://example.com/x", "x", "/\\x"])(
-    "refuses a route that is not a path on the dev server (%s)",
-    (route) => {
-      expect(() => parseArgs(["--route", route], {})).toThrow(
-        "route 1 must be a path that starts with /",
-      );
-    },
-  );
+  it.each([
+    "//example.com/x",
+    "https://example.com/x",
+    "x",
+    "/\\x",
+    "/\t/example.invalid/x",
+    "/\n/example.invalid/x",
+    "/\r/example.invalid/x",
+    "/ /example.invalid/x",
+    "/\u0000x",
+  ])("refuses a route that is not a path on the dev server (%s)", (route) => {
+    expect(() => parseArgs(["--route", route], {})).toThrow(
+      "route 1 must be a path that starts with /",
+    );
+  });
 
   it("does not print an unsupported argument", () => {
     expect(() => parseArgs(["--key=fake-token-5678"], {})).toThrow(
@@ -331,4 +341,118 @@ it("the CLI exits 1 when a route fails", async () => {
     "/ok",
   ]);
   expect(stdout).toContain("warm-up: 1/1 routes");
+});
+
+describe("sameOriginUrl", () => {
+  const base = "http://127.0.0.1:3000";
+
+  it.each(["/", "/boards/b1", "/skills/marketplace?tab=all", "/_next/a.js"])(
+    "keeps %s on the dev server",
+    (pathname) => {
+      expect(sameOriginUrl(pathname, base)?.origin).toBe(base);
+    },
+  );
+
+  it.each([
+    "/\t/example.invalid/x",
+    "/\n/example.invalid/x",
+    "/\r/example.invalid/x",
+    "/\t\n/example.invalid/x",
+    "//example.invalid/x",
+    "/\\example.invalid/x",
+    "/\u007f/example.invalid/x",
+    "http://example.invalid/x",
+    "x",
+  ])("refuses a path that could leave the dev server (%j)", (pathname) => {
+    expect(sameOriginUrl(pathname, base)).toBeNull();
+  });
+
+  it("refuses the probe that URL parsing would send to another host", () => {
+    const probe = "/\t/example.invalid/x";
+    // Plain URL parsing drops the tab and resolves to another origin.
+    expect(new URL(probe, base).origin).toBe("http://example.invalid");
+    expect(sameOriginUrl(probe, base)).toBeNull();
+  });
+});
+
+describe("redirects are never followed", () => {
+  it("fails a route that redirects, without contacting the target", async () => {
+    let outsideHits = 0;
+    const outside = await serve((_req, res) => {
+      outsideHits += 1;
+      res.end(page);
+    });
+    const base = await serve((_req, res) => {
+      res.writeHead(302, { Location: `${outside}/x` });
+      res.end();
+    });
+    const result = await warmRoute(base, "/", 5_000);
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(302);
+    expect(result.error).toBe("HTTP 302 redirect, not followed");
+    expect(outsideHits).toBe(0);
+  });
+
+  it("fails an asset that redirects, without contacting the target", async () => {
+    let outsideHits = 0;
+    const outside = await serve((_req, res) => {
+      outsideHits += 1;
+      res.end("x");
+    });
+    const base = await serve((req, res) => {
+      if (req.url === "/") return res.end(page);
+      res.writeHead(307, { Location: `${outside}${req.url}` });
+      res.end();
+    });
+    const result = await warmRoute(base, "/", 5_000);
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe(
+      "asset failed: /_next/app.css HTTP 307 redirect, not followed, /_next/app.js HTTP 307 redirect, not followed",
+    );
+    expect(outsideHits).toBe(0);
+  });
+
+  it("refuses a route that would leave the dev server, before any request", async () => {
+    let hits = 0;
+    const base = await serve((_req, res) => {
+      hits += 1;
+      res.end(page);
+    });
+    const result = await warmRoute(base, "/\t/example.invalid/x", 5_000);
+    expect(result).toMatchObject({
+      ok: false,
+      error: "route is not a path on the dev server",
+    });
+    expect(hits).toBe(0);
+  });
+});
+
+describe("IPv6 loopback", () => {
+  it("connects to a bare ::1, not the bracketed URL hostname", () => {
+    expect(connectHost(new URL("http://[::1]:3000"))).toBe("::1");
+    expect(connectHost(new URL("http://127.0.0.1:3000"))).toBe("127.0.0.1");
+    expect(connectHost(new URL("http://localhost:3000"))).toBe("localhost");
+  });
+
+  function hasIpv6Loopback(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const probe = net.createServer();
+      probe.once("error", () => resolve(false));
+      probe.listen(0, "::1", () => probe.close(() => resolve(true)));
+    });
+  }
+
+  it("waits for a dev server on [::1] (skipped where IPv6 loopback is off)", async (ctx) => {
+    if (!(await hasIpv6Loopback())) ctx.skip();
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(0, "::1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      await expect(
+        waitForServer(`http://[::1]:${port}`, 2_000, 50),
+      ).resolves.toBeUndefined();
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
 });

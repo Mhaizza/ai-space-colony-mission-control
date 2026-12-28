@@ -7,8 +7,9 @@
 // long each one took. It exits 1, naming the route, if any route or asset
 // fails, so a broken warm-up is reported instead of hidden.
 //
-// It only talks to a loopback dev server (localhost, 127.0.0.1 or [::1]) and
-// only requests paths on it. Errors name the argument position, not its text.
+// It only talks to a loopback dev server (localhost, 127.0.0.1 or [::1]): every
+// route and asset must resolve to that exact origin, and redirects are never
+// followed. Errors name the argument position, not its text.
 // Warming does not fix the separate Cypress native-network stall
 // (cypress-io/cypress#35816); see `npm run e2e:local-http1` for that.
 //
@@ -76,7 +77,7 @@ export function parseArgs(argv, env = {}) {
     );
   }
   options.routes.forEach((route, index) => {
-    if (!isSitePath(route)) {
+    if (sameOriginUrl(route, options.baseUrl) === null) {
       throw new Error(`route ${index + 1} must be a path that starts with /`);
     }
   });
@@ -84,11 +85,40 @@ export function parseArgs(argv, env = {}) {
   return options;
 }
 
-// A path on the dev server itself: "/x", never "//host" or a full URL.
-function isSitePath(route) {
-  return (
-    route.startsWith("/") && !route.startsWith("//") && !route.includes("\\")
-  );
+// ASCII control characters, space and backslash. URL parsing drops or rewrites
+// these, so "/<TAB>/host/x" would otherwise resolve to another host.
+const UNSAFE_PATH_CHARS = /[\u0000-\u0020\u007f\\]/;
+
+// Resolves a path against the dev server. Returns the URL only when it is a
+// plain "/..." path that stays on exactly the same origin; otherwise null.
+export function sameOriginUrl(pathname, baseUrl) {
+  if (
+    typeof pathname !== "string" ||
+    !pathname.startsWith("/") ||
+    pathname.startsWith("//") ||
+    UNSAFE_PATH_CHARS.test(pathname)
+  ) {
+    return null;
+  }
+  let url;
+  try {
+    url = new URL(pathname, baseUrl);
+  } catch {
+    return null;
+  }
+  if (
+    url.origin !== new URL(baseUrl).origin ||
+    url.username !== "" ||
+    url.password !== ""
+  ) {
+    return null;
+  }
+  return url;
+}
+
+// net.connect wants a bare IPv6 address, but URL.hostname keeps the brackets.
+export function connectHost(url) {
+  return url.hostname.replace(/^\[(.*)\]$/, "$1");
 }
 
 function toMs(flag, value) {
@@ -117,7 +147,7 @@ export async function waitForServer(baseUrl, timeoutMs, pollMs = 500) {
   const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    if (await canConnect(url.hostname, port)) return;
+    if (await canConnect(connectHost(url), port)) return;
     if (Date.now() >= deadline) {
       throw new Error(
         `Dev server at ${url.origin} did not accept connections within ${timeoutMs}ms. Is \`npm run dev\` running?`,
@@ -162,23 +192,44 @@ export async function warmRoute(baseUrl, route, timeoutMs) {
     error: null,
   };
   try {
-    const response = await fetch(new URL(route, baseUrl), { signal });
+    const routeUrl = sameOriginUrl(route, baseUrl);
+    if (routeUrl === null) {
+      result.error = "route is not a path on the dev server";
+      return result;
+    }
+    // Never follow a redirect: it could leave the dev server.
+    const response = await fetch(routeUrl, { signal, redirect: "manual" });
     const html = await response.text();
     result.status = response.status;
     result.htmlMs = Math.round(performance.now() - started);
+    if (response.status >= 300 && response.status < 400) {
+      result.error = `HTTP ${response.status} redirect, not followed`;
+      return result;
+    }
     if (response.status !== 200) {
       result.error = `HTTP ${response.status}`;
       return result;
     }
     const assets = findAssets(html);
+    if (assets.some((asset) => sameOriginUrl(asset, baseUrl) === null)) {
+      result.error = "a page asset link does not stay on the dev server";
+      return result;
+    }
     result.assets = assets.length;
     const assetsStarted = performance.now();
     const failures = [];
     await Promise.all(
       assets.map(async (asset) => {
-        const assetResponse = await fetch(new URL(asset, baseUrl), { signal });
+        const assetResponse = await fetch(sameOriginUrl(asset, baseUrl), {
+          signal,
+          redirect: "manual",
+        });
         await assetResponse.arrayBuffer();
-        if (assetResponse.status !== 200) {
+        if (assetResponse.status >= 300 && assetResponse.status < 400) {
+          failures.push(
+            `${asset} HTTP ${assetResponse.status} redirect, not followed`,
+          );
+        } else if (assetResponse.status !== 200) {
           failures.push(`${asset} HTTP ${assetResponse.status}`);
         }
       }),
