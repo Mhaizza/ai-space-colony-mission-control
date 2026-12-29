@@ -21,6 +21,18 @@ export class ApiError<TData = unknown> extends Error {
   }
 }
 
+/**
+ * Text shown for error codes sent as `detail: { code, message }`. The wording lives
+ * here, and codes that are not listed keep the generic message, so text a server puts
+ * in such an object is never shown to the user.
+ */
+const MESSAGE_BY_ERROR_CODE: ReadonlyMap<unknown, string> = new Map([
+  [
+    "mutations_hard_disabled",
+    "This action is turned off on this server. Nothing was changed.",
+  ],
+]);
+
 const resolveClerkToken = async (): Promise<string | null> => {
   if (typeof window === "undefined") {
     return null;
@@ -91,6 +103,9 @@ export const customFetch = async <T>(
         ) {
           message = first.msg;
         }
+      } else if (detail && typeof detail === "object") {
+        const { code } = detail as { code?: unknown };
+        message = MESSAGE_BY_ERROR_CODE.get(code) ?? message;
       }
     }
     throw new ApiError(response.status, message, errorData);

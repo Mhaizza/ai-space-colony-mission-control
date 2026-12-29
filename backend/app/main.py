@@ -605,6 +605,14 @@ app = MissionControlFastAPI(
     openapi_tags=OPENAPI_TAGS,
 )
 
+# Middleware added last runs first. The guard is added first so that its 405 still passes
+# through CORS, security headers and request-id; otherwise browsers report a rejection as
+# an opaque network error. CORS answers only OPTIONS preflights itself, so every mutating
+# request still reaches the guard.
+app.add_middleware(
+    MutationHardDisableMiddleware,
+    enabled=settings.mutations_hard_disabled,
+)
 origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
 if origins:
     app.add_middleware(
@@ -625,10 +633,6 @@ app.add_middleware(
     x_frame_options=settings.security_header_x_frame_options,
     referrer_policy=settings.security_header_referrer_policy,
     permissions_policy=settings.security_header_permissions_policy,
-)
-app.add_middleware(
-    MutationHardDisableMiddleware,
-    enabled=settings.mutations_hard_disabled,
 )
 install_error_handling(app)
 
