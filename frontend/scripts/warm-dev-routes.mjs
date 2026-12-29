@@ -31,6 +31,7 @@ export const E2E_ROUTES = [
   "/boards/b1",
   "/dashboard",
   "/mission",
+  "/onboarding",
   "/organization",
   "/skills/marketplace",
   "/skills/packs",
