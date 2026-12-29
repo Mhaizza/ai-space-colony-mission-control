@@ -4,6 +4,7 @@ export const dynamic = "force-dynamic";
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 
 import {
   SignInButton,
@@ -17,6 +18,7 @@ import { Globe, Info, RotateCcw, Save, User } from "lucide-react";
 import { ApiError } from "@/api/mutator";
 import {
   type getMeApiV1UsersMeGetResponse,
+  getGetMeApiV1UsersMeGetQueryKey,
   useGetMeApiV1UsersMeGet,
   useUpdateMeApiV1UsersMePatch,
 } from "@/api/generated/users/users";
@@ -29,6 +31,7 @@ import { getSupportedTimezones } from "@/lib/timezones";
 
 export default function OnboardingPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { isSignedIn } = useAuth();
   const { user } = useUser();
 
@@ -49,7 +52,14 @@ export default function OnboardingPage() {
 
   const updateMeMutation = useUpdateMeApiV1UsersMePatch<ApiError>({
     mutation: {
-      onSuccess: () => {
+      onSuccess: async (response) => {
+        // The dashboard shell reads the same cached profile. Leaving the incomplete
+        // one there would send the user straight back to this page.
+        const queryKey = getGetMeApiV1UsersMeGetQueryKey();
+        await queryClient.cancelQueries({ queryKey });
+        if (response.status === 200) {
+          queryClient.setQueryData(queryKey, response);
+        }
         router.replace("/dashboard");
       },
       onError: (err) => {
