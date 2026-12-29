@@ -120,12 +120,16 @@ export default function SettingsPage() {
     }
     setSaveError(null);
     setSaveSuccess(null);
-    await updateMeMutation.mutateAsync({
-      data: {
-        name: resolvedName.trim(),
-        timezone: resolvedTimezone.trim(),
-      },
-    });
+    try {
+      await updateMeMutation.mutateAsync({
+        data: {
+          name: resolvedName.trim(),
+          timezone: resolvedTimezone.trim(),
+        },
+      });
+    } catch {
+      // handled by onError
+    }
   };
 
   const handleReset = () => {
