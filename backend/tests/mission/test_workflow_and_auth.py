@@ -24,35 +24,26 @@ from app.mission.validation import (
     validate_supersession_graph,
 )
 from app.mission.workflow_record import ParsedWorkflowRecord, parse_workflow_record_from_comment
+from tests.mission.registry_fixtures import entry, raw
 
-REGISTRY_JSON = """
-{
-  "principals": [
-    {
-      "github_login": "human-owner-login",
-      "trust_class": "human"
-    },
-    {
-      "github_login": "reviewer-login",
-      "trust_class": "reviewer"
-    },
-    {
-      "github_login": "cursor-bot",
-      "trust_class": "worker",
-      "worker_identity": "cursor",
-      "allowed_roles": ["technical-director", "gameplay-engineer"],
-      "declarable_identities": ["cursor"]
-    },
-    {
-      "github_login": "claude-bot",
-      "trust_class": "worker",
-      "worker_identity": "claude",
-      "allowed_roles": ["technical-director"],
-      "declarable_identities": ["claude"]
+
+def _registry_json() -> str:
+    human = entry("human", login="human-owner-login", actor=101)
+    reviewer = entry("reviewer", login="reviewer-login", actor=102)
+    cursor = entry(login="cursor-bot", actor=103) | {
+        "worker_identity": "cursor",
+        "allowed_roles": ["technical-director", "gameplay-engineer"],
+        "declarable_identities": ["cursor"],
     }
-  ]
-}
-"""
+    claude = entry(login="claude-bot", actor=104) | {
+        "worker_identity": "claude",
+        "allowed_roles": ["technical-director"],
+        "declarable_identities": ["claude"],
+    }
+    return raw(human, reviewer, cursor, claude)
+
+
+REGISTRY_JSON = _registry_json()
 
 
 def _comment(body: str) -> str:

@@ -1,15 +1,68 @@
-"""Server-only principal registry for workflow-record authorization."""
+"""Server-only principal registry schema for workflow-record authorization (54-A).
+
+Validated custody metadata is not proof of custody or author-time authority.
+No admission, source-actor matching, or gate-effectiveness semantics are changed here.
+"""
 
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final, Literal, cast
+from datetime import UTC, datetime
+from types import MappingProxyType
+from typing import Final, Literal, cast
 
 from app.mission.role_slugs import ROLE_SLUGS
 from app.mission.types import ASSIGNMENT_WORKER_IDS, TrustClass
 
 WorkerIdentity = Literal["codex", "claude", "cursor", "openclaw"]
+
+_MAX_BYTES: Final = 64 * 1024
+_MAX_ENTRIES: Final = 256
+_MAX_OPAQUE: Final = 256
+_LOGIN_PATTERN = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
+_OPAQUE_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*", re.ASCII)
+_TOKEN_PREFIXES: Final = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
+_UTC_INSTANT = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}" r"(?:\.[0-9]{1,6})?(?:Z|\+00:00)",
+    re.ASCII,
+)
+_BASE_FIELDS: Final = frozenset(
+    {"github_login", "github_actor_id", "trust_class", "custody_attestation"}
+)
+_WORKER_FIELDS: Final = frozenset({"worker_identity", "allowed_roles", "declarable_identities"})
+_CUSTODY_FIELDS: Final = frozenset(
+    {
+        "attestation_reference",
+        "attested_at",
+        "attested_by",
+        "credential_epoch",
+        "credential_class",
+        "isolated",
+    }
+)
+
+
+class RegistryValidationError(ValueError):
+    """A stable, input-free error from the registry schema parser."""
+
+    def __init__(self, category: str) -> None:
+        super().__init__(f"MC_PRINCIPAL_REGISTRY_JSON: {category}")
+        self.category = category
+
+
+@dataclass(frozen=True, slots=True)
+class CustodyAttestation:
+    """Owner-supplied nonsecret metadata, not a verified credential or proof."""
+
+    attestation_reference: str
+    attested_at: datetime
+    attested_by: str
+    credential_epoch: str
+    credential_class: TrustClass
+    isolated: Literal[True] = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +71,8 @@ class PrincipalEntry:
 
     github_login: str
     trust_class: TrustClass
-    # Worker-class: own identity + roles that identity may hold + identities it may declare.
+    github_actor_id: int
+    custody_attestation: CustodyAttestation
     worker_identity: WorkerIdentity | None = None
     allowed_roles: frozenset[str] = frozenset()
     declarable_identities: frozenset[WorkerIdentity] = frozenset()
@@ -26,9 +80,16 @@ class PrincipalEntry:
 
 @dataclass(frozen=True, slots=True)
 class PrincipalRegistry:
-    """Closed login → trust-class map used for author authorization."""
+    """Immutable, closed login -> trust-class map."""
 
-    entries_by_login: dict[str, PrincipalEntry]
+    entries_by_login: Mapping[str, PrincipalEntry]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "entries_by_login", MappingProxyType(dict(self.entries_by_login)))
+
+    def __deepcopy__(self, _memo: dict[int, object]) -> PrincipalRegistry:
+        # Every value and the copied mapping are immutable.
+        return self
 
     def get(self, github_login: str) -> PrincipalEntry | None:
         return self.entries_by_login.get(github_login.lower())
@@ -54,112 +115,179 @@ def empty_principal_registry() -> PrincipalRegistry:
     return _EMPTY
 
 
-def parse_principal_registry_json(raw: str) -> PrincipalRegistry:
-    """Parse server-only principal registry JSON.
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise RegistryValidationError("duplicate_json_key")
+        result[key] = value
+    return result
 
-    Expected shape:
-    {
-      "principals": [
-        {
-          "github_login": "alice",
-          "trust_class": "worker",
-          "worker_identity": "cursor",
-          "allowed_roles": ["implementation-engineer", "technical-director"],
-          "declarable_identities": ["cursor"]
-        },
-        {"github_login": "bob", "trust_class": "human"},
-        {"github_login": "reviewbot", "trust_class": "reviewer"}
-      ]
-    }
+
+def _reject_constant(_value: str) -> None:
+    raise RegistryValidationError("invalid_json")
+
+
+def parse_principal_registry_json(
+    raw: object, *, require_explicit: bool = False
+) -> PrincipalRegistry:
+    """Parse version 1 only; blank is allowed only for the inactive adapter.
+
+    The parser never interpolates input into an exception. No owner metadata is
+    minted, no legacy object is auto-upgraded, and no source actor is inferred.
     """
-    text = raw.strip()
-    if not text:
-        return empty_principal_registry()
-
+    if not isinstance(raw, str):
+        raise RegistryValidationError("input_type")
     try:
-        payload: Any = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"MC_PRINCIPAL_REGISTRY_JSON is not valid JSON: {exc}") from exc
+        size = len(raw.encode("utf-8", errors="strict"))
+    except UnicodeError:
+        raise RegistryValidationError("invalid_utf8") from None
+    if size > _MAX_BYTES:
+        raise RegistryValidationError("input_size")
+    if not raw.strip():
+        if require_explicit:
+            raise RegistryValidationError("explicit_registry_required")
+        return _EMPTY
+    try:
+        payload = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    except RegistryValidationError:
+        raise
+    except (ValueError, RecursionError):
+        raise RegistryValidationError("invalid_json") from None
 
-    if not isinstance(payload, dict):
-        raise ValueError("MC_PRINCIPAL_REGISTRY_JSON must be a JSON object")
-
-    principals = payload.get("principals")
+    if not isinstance(payload, dict) or set(payload) != {"schema_version", "principals"}:
+        raise RegistryValidationError("envelope_fields")
+    version = payload["schema_version"]
+    if type(version) is not int or version != 1:
+        raise RegistryValidationError("schema_version")
+    principals = payload["principals"]
     if not isinstance(principals, list):
-        raise ValueError("MC_PRINCIPAL_REGISTRY_JSON.principals must be an array")
+        raise RegistryValidationError("principals_type")
+    if len(principals) > _MAX_ENTRIES:
+        raise RegistryValidationError("principals_limit")
 
     entries: dict[str, PrincipalEntry] = {}
-    seen_logins: set[str] = set()
+    actors: set[int] = set()
+    references: set[str] = set()
+    epochs: set[str] = set()
     for item in principals:
         entry = _parse_entry(item)
-        login_key = entry.github_login.lower()
-        if login_key in seen_logins:
-            raise ValueError(f"Duplicate github_login in principal registry: {entry.github_login}")
-        seen_logins.add(login_key)
-        entries[login_key] = entry
-
-    # Enforce disjoint trust classes per login (already one entry each).
+        if entry.github_login in entries:
+            raise RegistryValidationError("duplicate_login")
+        if entry.github_actor_id in actors:
+            raise RegistryValidationError("duplicate_actor")
+        custody = entry.custody_attestation
+        if custody.attestation_reference in references:
+            raise RegistryValidationError("duplicate_attestation_reference")
+        if custody.credential_epoch in epochs:
+            raise RegistryValidationError("duplicate_credential_epoch")
+        entries[entry.github_login] = entry
+        actors.add(entry.github_actor_id)
+        references.add(custody.attestation_reference)
+        epochs.add(custody.credential_epoch)
     return PrincipalRegistry(entries_by_login=entries)
+
+
+def _login(value: object, *, allow_bot: bool, category: str) -> str:
+    if not isinstance(value, str) or not value.isascii():
+        raise RegistryValidationError(category)
+    normalized = value.lower()
+    bot = normalized.endswith("[bot]")
+    base = normalized[:-5] if bot else normalized
+    if (bot and not allow_bot) or len(base) > 39 or not _LOGIN_PATTERN.fullmatch(base):
+        raise RegistryValidationError(category)
+    return normalized
+
+
+def _opaque(value: object, *, category: str) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) > _MAX_OPAQUE
+        or not _OPAQUE_PATTERN.fullmatch(value)
+        or ".." in value
+        or value.lower().startswith(_TOKEN_PREFIXES)
+    ):
+        raise RegistryValidationError(category)
+    return value
+
+
+def _instant(value: object) -> datetime:
+    if not isinstance(value, str) or not _UTC_INSTANT.fullmatch(value):
+        raise RegistryValidationError("attested_at")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise RegistryValidationError("attested_at") from None
+    if parsed > datetime.now(UTC):
+        raise RegistryValidationError("attested_at")
+    return parsed
+
+
+def _parse_attestation(item: object, trust: TrustClass) -> CustodyAttestation:
+    if not isinstance(item, dict) or set(item) != _CUSTODY_FIELDS:
+        raise RegistryValidationError("custody_attestation_fields")
+    if item["isolated"] is not True:
+        raise RegistryValidationError("isolated")
+    if item["credential_class"] != trust:
+        raise RegistryValidationError("credential_class")
+    return CustodyAttestation(
+        attestation_reference=_opaque(
+            item["attestation_reference"], category="attestation_reference"
+        ),
+        attested_at=_instant(item["attested_at"]),
+        # An external Human owner need not be enrolled in this runtime registry.
+        # Format validation only; provenance belongs to the separately reviewed boundary.
+        attested_by=_login(item["attested_by"], allow_bot=False, category="attested_by"),
+        credential_epoch=_opaque(item["credential_epoch"], category="credential_epoch"),
+        credential_class=trust,
+    )
+
+
+def _closed_list(value: object, allowed: frozenset[str], *, category: str) -> frozenset[str]:
+    if not isinstance(value, list) or len(value) > len(allowed):
+        raise RegistryValidationError(category)
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, str) or item not in allowed or item in seen:
+            raise RegistryValidationError(category)
+        seen.add(item)
+    return frozenset(seen)
 
 
 def _parse_entry(item: object) -> PrincipalEntry:
     if not isinstance(item, dict):
-        raise ValueError("Each principal must be a JSON object")
+        raise RegistryValidationError("principal_type")
+    trust_value = item.get("trust_class")
+    if not isinstance(trust_value, str) or trust_value not in {"worker", "human", "reviewer"}:
+        raise RegistryValidationError("trust_class")
+    trust = cast(TrustClass, trust_value)
+    expected = _BASE_FIELDS | _WORKER_FIELDS if trust == "worker" else _BASE_FIELDS
+    if set(item) != expected:
+        raise RegistryValidationError("principal_fields")
 
-    login = item.get("github_login")
-    trust = item.get("trust_class")
-    if not isinstance(login, str) or not login.strip():
-        raise ValueError("principal.github_login must be a non-empty string")
-    if trust not in {"worker", "human", "reviewer"}:
-        raise ValueError(f"principal.trust_class must be worker|human|reviewer; got {trust!r}")
+    login = _login(item["github_login"], allow_bot=trust != "human", category="github_login")
+    actor = item["github_actor_id"]
+    if type(actor) is not int or actor <= 0:
+        raise RegistryValidationError("github_actor_id")
+    custody = _parse_attestation(item["custody_attestation"], trust)
+    if trust != "worker":
+        return PrincipalEntry(login, trust, actor, custody)
 
-    if trust == "worker":
-        identity = item.get("worker_identity")
-        if identity not in ASSIGNMENT_WORKER_IDS:
-            raise ValueError(
-                "worker principal.worker_identity must be one of "
-                f"{sorted(ASSIGNMENT_WORKER_IDS)}; got {identity!r}"
-            )
-        roles_raw = item.get("allowed_roles", [])
-        if not isinstance(roles_raw, list) or not all(isinstance(r, str) for r in roles_raw):
-            raise ValueError("worker principal.allowed_roles must be an array of strings")
-        roles = frozenset(roles_raw)
-        unknown_roles = roles - ROLE_SLUGS
-        if unknown_roles:
-            raise ValueError(
-                f"worker principal.allowed_roles contains unknown RoleSlugs: "
-                f"{sorted(unknown_roles)}"
-            )
-        if "qa-reviewer" in roles:
-            raise ValueError("worker principal.allowed_roles may not include qa-reviewer")
-        if "human-owner" in roles:
-            raise ValueError("worker principal.allowed_roles may not include human-owner")
-
-        declarable_raw = item.get("declarable_identities", [identity])
-        if not isinstance(declarable_raw, list) or not all(
-            isinstance(d, str) for d in declarable_raw
-        ):
-            raise ValueError("worker principal.declarable_identities must be an array of strings")
-        declarable: set[WorkerIdentity] = set()
-        for d in declarable_raw:
-            if d not in ASSIGNMENT_WORKER_IDS:
-                raise ValueError(f"declarable_identities entry must be Worker-class; got {d!r}")
-            declarable.add(cast(WorkerIdentity, d))
-        worker_identity = cast(WorkerIdentity, identity)
-        return PrincipalEntry(
-            github_login=login.strip(),
-            trust_class="worker",
-            worker_identity=worker_identity,
-            allowed_roles=roles,
-            declarable_identities=frozenset(declarable),
-        )
-
-    # human / reviewer: no worker fields allowed
-    for forbidden in ("worker_identity", "allowed_roles", "declarable_identities"):
-        if forbidden in item and item[forbidden] not in (None, [], ""):
-            raise ValueError(f"{trust} principal must not set {forbidden}")
-
+    identity = item["worker_identity"]
+    if not isinstance(identity, str) or identity not in ASSIGNMENT_WORKER_IDS:
+        raise RegistryValidationError("worker_identity")
+    roles = _closed_list(
+        item["allowed_roles"], ROLE_SLUGS - {"qa-reviewer", "human-owner"}, category="allowed_roles"
+    )
+    declarable = _closed_list(
+        item["declarable_identities"], ASSIGNMENT_WORKER_IDS, category="declarable_identities"
+    )
     return PrincipalEntry(
-        github_login=login.strip(),
-        trust_class=cast(TrustClass, trust),
+        github_login=login,
+        trust_class=trust,
+        github_actor_id=actor,
+        custody_attestation=custody,
+        worker_identity=cast(WorkerIdentity, identity),
+        allowed_roles=roles,
+        declarable_identities=cast(frozenset[WorkerIdentity], declarable),
     )

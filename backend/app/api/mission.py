@@ -4,17 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import require_user_auth
 from app.core.auth import AuthContext
-from app.core.config import settings
+from app.core.config import RegistryConfigurationError, settings
 from app.db.session import get_session
 from app.mission import read_service
 from app.mission.github_client import GitHubReadClient
-from app.mission.principal_registry import parse_principal_registry_json
 from app.mission.sync import GitHubSyncService, SyncConfig
 from app.schemas.mission import (
     MissionAuditSummary,
@@ -53,12 +52,29 @@ class MissionRefreshResponse(BaseModel):
     ),
 )
 async def refresh_mission_projection(
+    request: Request,
     auth: AuthContext = AUTH_DEP,
     session: AsyncSession = SESSION_DEP,
 ) -> MissionRefreshResponse:
     """Invoke read-only sync once."""
     _ = auth
-    if not settings.github_adapter_enabled:
+    try:
+        adapter = settings.github_adapter_config
+        # The validated snapshot must also have passed this app's D5 probes.
+        if (
+            adapter.token.strip()
+            and getattr(request.app.state, "github_probed_adapter", None) is not adapter
+        ):
+            raise RegistryConfigurationError("adapter_config_not_probed")
+    except RegistryConfigurationError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "github_registry_invalid",
+                "message": "GitHub adapter configuration is not validated and probed.",
+            },
+        ) from None
+    if not adapter.token.strip():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={
@@ -67,23 +83,20 @@ async def refresh_mission_projection(
             },
         )
 
-    token = settings.github_pat
-    registry = parse_principal_registry_json(settings.mc_principal_registry_json)
+    token = adapter.token
     client = GitHubReadClient(token=token)
     try:
         service = GitHubSyncService(
             client=client,
-            registry=registry,
+            registry=adapter.registry,
             config=SyncConfig(
-                project_owner=settings.github_project_owner,
-                project_number=settings.github_project_number,
-                self_owner=settings.github_self_owner,
-                self_repo=settings.github_self_repo,
-                mission_control_owner=settings.github_mission_control_owner or None,
-                mission_control_repo=settings.github_mission_control_repo or None,
-                mission_control_enabled=bool(
-                    settings.github_mission_control_owner and settings.github_mission_control_repo
-                ),
+                project_owner=adapter.project_owner,
+                project_number=adapter.project_number,
+                self_owner=adapter.self_owner,
+                self_repo=adapter.self_repo,
+                mission_control_owner=adapter.mission_control_owner or None,
+                mission_control_repo=adapter.mission_control_repo or None,
+                mission_control_enabled=adapter.mission_control_enabled,
             ),
             token_for_redaction=token,
         )

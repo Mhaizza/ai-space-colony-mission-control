@@ -33,7 +33,7 @@ from app.api.tags import router as tags_router
 from app.api.task_custom_fields import router as task_custom_fields_router
 from app.api.tasks import router as tasks_router
 from app.api.users import router as users_router
-from app.core.config import settings
+from app.core.config import RegistryConfigurationError, settings
 from app.core.error_handling import install_error_handling
 from app.core.logging import configure_logging, get_logger
 from app.core.mutation_guard import (
@@ -49,7 +49,6 @@ from app.mission.approval_reconciliation_scheduler import ApprovalReconciliation
 from app.mission.approval_triggers import evaluate_triggers
 from app.mission.github_client import GitHubReadClient
 from app.mission.polling import PollingScheduler
-from app.mission.principal_registry import parse_principal_registry_json
 from app.mission.probes import RepoProbeTarget, run_startup_probes
 from app.mission.retention import purge_tombstoned
 from app.mission.sync import GitHubSyncService, SyncConfig
@@ -459,50 +458,50 @@ async def _start_github_adapter(fastapi_app: FastAPI) -> None:
     there is no bypass. If any probe fails the client is closed and the error
     propagates, so polling never starts on an unverified token (ADR-23 D5).
     """
-    client = GitHubReadClient(token=settings.github_pat)
-    try:
-        repos = [
+    # The same immutable config governs both the probes and subsequent sync.
+    fastapi_app.state.github_probed_adapter = None
+    adapter = settings.github_adapter_config
+    registry = adapter.registry
+    token = adapter.token
+    repos = [RepoProbeTarget(qualifier="self", owner=adapter.self_owner, repo=adapter.self_repo)]
+    if adapter.mission_control_enabled:
+        repos.append(
             RepoProbeTarget(
-                qualifier="self",
-                owner=settings.github_self_owner,
-                repo=settings.github_self_repo,
+                qualifier="mission-control",
+                owner=adapter.mission_control_owner,
+                repo=adapter.mission_control_repo,
             )
-        ]
-        if settings.github_mission_control_owner and settings.github_mission_control_repo:
-            repos.append(
-                RepoProbeTarget(
-                    qualifier="mission-control",
-                    owner=settings.github_mission_control_owner,
-                    repo=settings.github_mission_control_repo,
-                )
-            )
+        )
+    sync_config = SyncConfig(
+        project_owner=adapter.project_owner,
+        project_number=adapter.project_number,
+        self_owner=adapter.self_owner,
+        self_repo=adapter.self_repo,
+        mission_control_owner=adapter.mission_control_owner or None,
+        mission_control_repo=adapter.mission_control_repo or None,
+        mission_control_enabled=adapter.mission_control_enabled,
+    )
+    client = GitHubReadClient(token=token)
+    try:
         await run_startup_probes(
             client,
-            project_owner=settings.github_project_owner,
-            project_number=settings.github_project_number,
+            project_owner=adapter.project_owner,
+            project_number=adapter.project_number,
             repos=repos,
         )
+        # An awaited probe cannot validate a different config that replaced it.
+        if settings.github_adapter_config is not adapter:
+            raise RegistryConfigurationError("adapter_config_restart_required")
         logger.info("app.lifecycle.github_probes.ok")
 
-        registry = parse_principal_registry_json(settings.mc_principal_registry_json)
-        sync_config = SyncConfig(
-            project_owner=settings.github_project_owner,
-            project_number=settings.github_project_number,
-            self_owner=settings.github_self_owner,
-            self_repo=settings.github_self_repo,
-            mission_control_owner=settings.github_mission_control_owner or None,
-            mission_control_repo=settings.github_mission_control_repo or None,
-            mission_control_enabled=bool(
-                settings.github_mission_control_owner and settings.github_mission_control_repo
-            ),
-        )
-
         async def _poll_tick() -> None:
+            if settings.github_adapter_config is not adapter:
+                raise RegistryConfigurationError("adapter_config_restart_required")
             service = GitHubSyncService(
                 client=client,
                 registry=registry,
                 config=sync_config,
-                token_for_redaction=settings.github_pat,
+                token_for_redaction=token,
             )
             async with async_session_maker() as session:
                 await service.run(session)
@@ -520,19 +519,20 @@ async def _start_github_adapter(fastapi_app: FastAPI) -> None:
                 try:
                     await evaluate_triggers(
                         session,
-                        owner=settings.github_self_owner,
-                        repo=settings.github_self_repo,
+                        owner=adapter.self_owner,
+                        repo=adapter.self_repo,
                     )
                 except Exception:  # noqa: BLE001 — trigger failure must not fail the poll
                     logger.exception("mission.poller.approval_triggers_failed")
 
         poller = PollingScheduler(
-            interval_seconds=settings.github_poll_interval_seconds,
+            interval_seconds=adapter.poll_interval_seconds,
             tick=_poll_tick,
         )
         poller.start()
         fastapi_app.state.github_client = client
         fastapi_app.state.github_poller = poller
+        fastapi_app.state.github_probed_adapter = adapter
     except Exception:
         await client.aclose()
         raise
@@ -558,6 +558,9 @@ async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     else:
         logger.info("app.lifecycle.rate_limit backend=memory")
 
+    fastapi_app.state.github_probed_adapter = None
+    # Detect a substituted transport/target even if it would look disabled.
+    _ = settings.github_adapter_config
     if settings.github_adapter_enabled:
         await _start_github_adapter(fastapi_app)
     else:
@@ -584,6 +587,7 @@ async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        fastapi_app.state.github_probed_adapter = None
         approval_scheduler_obj = getattr(
             fastapi_app.state, "approval_reconciliation_scheduler", None
         )
