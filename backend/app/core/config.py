@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Self
 from urllib.parse import urlparse
@@ -53,6 +54,35 @@ def _validated_registry(raw: object, *, require_explicit: bool = False) -> Princ
         raise RegistryConfigurationError(exc.category) from None
 
 
+@dataclass(frozen=True, slots=True)
+class GitHubAdapterConfig:
+    """One validated transport, D5 probe target and policy snapshot."""
+
+    token: str = field(repr=False)
+    registry: PrincipalRegistry = field(repr=False)
+    project_owner: str
+    project_number: int
+    self_owner: str
+    self_repo: str
+    mission_control_owner: str
+    mission_control_repo: str
+    run_startup_probes: bool
+    poll_interval_seconds: int
+
+    @property
+    def mission_control_enabled(self) -> bool:
+        return bool(self.mission_control_owner and self.mission_control_repo)
+
+    def matches(self, current: GitHubAdapterConfig) -> bool:
+        # Post-validation assignments/model_copy can bypass Pydantic, including
+        # values that compare equal across types (e.g. 4.0 == 4, 1 == True).
+        return self.registry is current.registry and all(
+            type(getattr(self, item.name)) is type(getattr(current, item.name))
+            and getattr(self, item.name) == getattr(current, item.name)
+            for item in fields(self)
+        )
+
+
 class Settings(BaseSettings):
     """Typed runtime configuration sourced from environment variables."""
 
@@ -92,6 +122,7 @@ class Settings(BaseSettings):
     _principal_registry: PrincipalRegistry = PrivateAttr()
     _registry_source: str = PrivateAttr()
     _github_transport_source: str = PrivateAttr()
+    _github_adapter_snapshot: GitHubAdapterConfig = PrivateAttr()
     # Slice 4 retention: purge tombstoned projection records older than N days.
     # Zero or negative disables the purge entirely.
     mc_retention_tombstone_days: int = 30
@@ -181,6 +212,29 @@ class Settings(BaseSettings):
             raise RegistryConfigurationError("registry_not_validated_for_adapter")
         return self._principal_registry
 
+    def _capture_adapter_config(self, registry: PrincipalRegistry) -> GitHubAdapterConfig:
+        return GitHubAdapterConfig(
+            token=self.github_pat,
+            registry=registry,
+            project_owner=self.github_project_owner,
+            project_number=self.github_project_number,
+            self_owner=self.github_self_owner,
+            self_repo=self.github_self_repo,
+            mission_control_owner=self.github_mission_control_owner,
+            mission_control_repo=self.github_mission_control_repo,
+            run_startup_probes=self.github_run_startup_probes,
+            poll_interval_seconds=self.github_poll_interval_seconds,
+        )
+
+    @property
+    def github_adapter_config(self) -> GitHubAdapterConfig:
+        """Return the validated immutable config; reject any live target/policy drift."""
+        registry = self.principal_registry
+        snapshot: GitHubAdapterConfig | None = getattr(self, "_github_adapter_snapshot", None)
+        if snapshot is None or not snapshot.matches(self._capture_adapter_config(registry)):
+            raise RegistryConfigurationError("adapter_config_restart_required")
+        return snapshot
+
     @model_validator(mode="after")
     def _defaults(self) -> Self:
         self._principal_registry = _validated_registry(
@@ -249,6 +303,7 @@ class Settings(BaseSettings):
         # schema drift (e.g. missing newly-added columns).
         if "db_auto_migrate" not in self.model_fields_set and self.environment == "dev":
             self.db_auto_migrate = True
+        self._github_adapter_snapshot = self._capture_adapter_config(self._principal_registry)
         return self
 
     @model_validator(mode="wrap")

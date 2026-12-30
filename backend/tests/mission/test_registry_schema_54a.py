@@ -381,7 +381,7 @@ async def test_startup_poller_manual_refresh_share_one_validated_registry(monkey
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
-    from fastapi import FastAPI
+    from fastapi import FastAPI, Request
 
     import app.main as main
     from app.api import mission
@@ -389,6 +389,8 @@ async def test_startup_poller_manual_refresh_share_one_validated_registry(monkey
     settings = config(raw(entry()), enabled=True)
     events = []
     registries = []
+    targets = []
+    probe_targets = []
     ticks = []
 
     class Client:
@@ -408,8 +410,9 @@ async def test_startup_poller_manual_refresh_share_one_validated_registry(monkey
             events.append("poll-start")
 
     class Service:
-        def __init__(self, *, registry, **kwargs):
+        def __init__(self, *, registry, config, **kwargs):
             registries.append(registry)
+            targets.append(config)
 
         async def run(self, session):
             return SimpleNamespace(
@@ -424,6 +427,7 @@ async def test_startup_poller_manual_refresh_share_one_validated_registry(monkey
 
     async def probe(*args, **kwargs):
         events.append("probe")
+        probe_targets.append(kwargs)
 
     @asynccontextmanager
     async def session_context():
@@ -443,12 +447,23 @@ async def test_startup_poller_manual_refresh_share_one_validated_registry(monkey
     monkeypatch.setattr(main, "purge_tombstoned", no_side_effects)
     monkeypatch.setattr(main, "evaluate_triggers", no_side_effects)
 
-    await main._start_github_adapter(FastAPI())
+    app = FastAPI()
+    await main._start_github_adapter(app)
+    assert app.state.github_probed_adapter is settings.github_adapter_config
+    assert settings.github_adapter_config is settings.github_adapter_config
     await ticks[0]()
-    await mission.refresh_mission_projection(auth=object(), session=object())
+    request = Request({"type": "http", "app": app})
+    await mission.refresh_mission_projection(request=request, auth=object(), session=object())
     assert len(registries) == 2
     assert registries[0] is settings.principal_registry
     assert registries[1] is registries[0]
+    assert targets[0] == targets[1]
+    assert probe_targets[0]["project_owner"] == targets[0].project_owner
+    assert probe_targets[0]["project_number"] == targets[0].project_number
+    assert [(r.owner, r.repo) for r in probe_targets[0]["repos"]] == [
+        (targets[0].self_owner, targets[0].self_repo),
+        (targets[0].mission_control_owner, targets[0].mission_control_repo),
+    ]
     assert events == ["client", "probe", "poll-start", "client", "close"]
 
     # An in-process transport/registry substitution is not a verified restart.
@@ -521,3 +536,242 @@ async def test_background_poller_logs_static_error_without_registry_input(caplog
     output = caplog.text + "".join(traceback.format_exception(*errors[0].exc_info))
     assert "registry_not_validated_for_adapter" in output
     assert SENTINEL not in output
+
+
+# Reviewer P2: D5 target/transport drift must not change the probed snapshot.
+_D5_DRIFT_CASES = [
+    ("github_project_owner", SENTINEL),
+    ("github_project_number", 99),
+    ("github_project_number", 4.0),
+    ("github_self_owner", SENTINEL),
+    ("github_self_repo", SENTINEL),
+    ("github_mission_control_owner", SENTINEL),
+    ("github_mission_control_repo", SENTINEL),
+    ("github_mission_control_repo", ""),
+    ("github_run_startup_probes", False),
+    ("github_run_startup_probes", 1),
+    ("github_poll_interval_seconds", 30),
+    ("github_pat", SENTINEL),
+    ("github_pat", ""),
+    ("github_pat", []),
+    ("mc_principal_registry_json", SENTINEL),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,changed", _D5_DRIFT_CASES)
+async def test_d5_drift_before_startup_never_constructs_client(monkeypatch, field, changed):
+    from fastapi import FastAPI
+
+    import app.main as main
+
+    configured = config(raw(), enabled=True)
+    monkeypatch.setattr(main, "settings", configured.model_copy(update={field: changed}))
+    monkeypatch.setattr(main, "GitHubReadClient", lambda **_: pytest.fail("unexpected client"))
+    with pytest.raises(RuntimeError, match="MC_PRINCIPAL_REGISTRY_JSON") as caught:
+        await main._start_github_adapter(FastAPI())
+    assert SENTINEL not in str(caught.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,changed", _D5_DRIFT_CASES)
+async def test_d5_drift_during_awaited_probes_closes_client_without_polling(
+    monkeypatch, field, changed
+):
+    import asyncio
+
+    from fastapi import FastAPI
+
+    import app.main as main
+
+    configured = config(raw(), enabled=True)
+    clients = []
+    seen = []
+
+    class Client:
+        def __init__(self, *, token):
+            self.closed = False
+            clients.append(self)
+
+        async def aclose(self):
+            self.closed = True
+
+    async def probe(_client, *, project_owner, project_number, repos):
+        seen.append((project_owner, project_number, tuple((r.owner, r.repo) for r in repos)))
+        await asyncio.sleep(0)
+        setattr(configured, field, changed)
+
+    monkeypatch.setattr(main, "settings", configured)
+    monkeypatch.setattr(main, "GitHubReadClient", Client)
+    monkeypatch.setattr(main, "run_startup_probes", probe)
+    monkeypatch.setattr(main, "PollingScheduler", lambda **_: pytest.fail("unexpected polling"))
+    app = FastAPI()
+    with pytest.raises(RuntimeError, match="MC_PRINCIPAL_REGISTRY_JSON") as caught:
+        await main._start_github_adapter(app)
+    assert SENTINEL not in str(caught.value)
+    assert seen == [
+        (
+            "Mhaizza",
+            4,
+            (("Mhaizza", "ai-space-colony-sim"), ("Mhaizza", "ai-space-colony-mission-control")),
+        )
+    ]
+    assert len(clients) == 1 and clients[0].closed
+    assert getattr(app.state, "github_poller", None) is None
+    assert getattr(app.state, "github_probed_adapter", None) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field,changed", _D5_DRIFT_CASES)
+async def test_d5_drift_after_probes_blocks_poll_and_manual_http_refresh(
+    monkeypatch, field, changed
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+    from app.api import mission
+    from app.api.deps import require_user_auth
+    from app.db.session import get_session
+
+    configured = config(raw(), enabled=True)
+    events = []
+    ticks = []
+
+    class Client:
+        def __init__(self, *, token):
+            events.append("client")
+
+        async def aclose(self):
+            events.append("close")
+
+    class Poller:
+        def __init__(self, *, interval_seconds, tick):
+            ticks.append(tick)
+
+        def start(self):
+            events.append("poll-start")
+
+    async def probe(*args, **kwargs):
+        events.append("probe")
+
+    for module in (main, mission):
+        monkeypatch.setattr(module, "settings", configured)
+        monkeypatch.setattr(module, "GitHubReadClient", Client)
+        monkeypatch.setattr(module, "GitHubSyncService", lambda **_: pytest.fail("unexpected sync"))
+    monkeypatch.setattr(main, "run_startup_probes", probe)
+    monkeypatch.setattr(main, "PollingScheduler", Poller)
+
+    app = FastAPI()
+    app.include_router(mission.router)
+    app.dependency_overrides[require_user_auth] = lambda: object()
+    app.dependency_overrides[get_session] = lambda: object()
+    await main._start_github_adapter(app)
+    setattr(configured, field, changed)
+    with pytest.raises(RuntimeError, match="MC_PRINCIPAL_REGISTRY_JSON") as caught:
+        await ticks[0]()
+    assert SENTINEL not in str(caught.value)
+    with TestClient(app) as test_client:
+        response = test_client.post("/mission/refresh")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "github_registry_invalid"
+    assert SENTINEL not in response.text
+    assert events == ["client", "probe", "poll-start"]
+
+
+def test_manual_refresh_cannot_run_without_successful_probe_snapshot(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api import mission
+    from app.api.deps import require_user_auth
+    from app.db.session import get_session
+
+    monkeypatch.setattr(mission, "settings", config(raw(), enabled=True))
+    attempts = []
+
+    def unexpected_client(**_):
+        attempts.append("client")
+        raise RuntimeError("unexpected client")
+
+    monkeypatch.setattr(mission, "GitHubReadClient", unexpected_client)
+    app = FastAPI()
+    app.include_router(mission.router)
+    app.dependency_overrides[require_user_auth] = lambda: object()
+    app.dependency_overrides[get_session] = lambda: object()
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post("/mission/refresh")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "github_registry_invalid"
+    assert not attempts
+
+
+def test_adapter_snapshot_is_immutable_and_redacted():
+    from dataclasses import FrozenInstanceError
+
+    principal = entry()
+    principal["custody_attestation"]["attestation_reference"] = SENTINEL
+    configured = config(raw(principal), enabled=True)
+    snapshot = configured.github_adapter_config
+    assert snapshot.registry is configured.principal_registry
+    assert snapshot is configured.github_adapter_config
+    assert SENTINEL not in repr(snapshot)
+    assert configured.github_pat not in repr(snapshot)
+    with pytest.raises(FrozenInstanceError):
+        snapshot.self_repo = "unprobed"
+
+
+@pytest.mark.asyncio
+async def test_replacing_entire_settings_after_d5_requires_new_probe(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+    from app.api import mission
+    from app.api.deps import require_user_auth
+    from app.db.session import get_session
+
+    initial = config(raw(), enabled=True)
+    replacement = config(raw(), enabled=True, github_self_repo="other-repo")
+    events = []
+    ticks = []
+
+    class Client:
+        def __init__(self, *, token):
+            events.append("client")
+
+        async def aclose(self):
+            events.append("close")
+
+    class Poller:
+        def __init__(self, *, interval_seconds, tick):
+            ticks.append(tick)
+
+        def start(self):
+            events.append("poll-start")
+
+    async def probe(*args, **kwargs):
+        events.append("probe")
+
+    monkeypatch.setattr(main, "settings", initial)
+    monkeypatch.setattr(main, "GitHubReadClient", Client)
+    monkeypatch.setattr(main, "GitHubSyncService", lambda **_: pytest.fail("unexpected sync"))
+    monkeypatch.setattr(main, "run_startup_probes", probe)
+    monkeypatch.setattr(main, "PollingScheduler", Poller)
+    monkeypatch.setattr(mission, "GitHubReadClient", Client)
+    monkeypatch.setattr(mission, "GitHubSyncService", lambda **_: pytest.fail("unexpected sync"))
+    app = FastAPI()
+    app.include_router(mission.router)
+    app.dependency_overrides[require_user_auth] = lambda: object()
+    app.dependency_overrides[get_session] = lambda: object()
+    await main._start_github_adapter(app)
+    assert app.state.github_probed_adapter is initial.github_adapter_config
+    monkeypatch.setattr(main, "settings", replacement)
+    monkeypatch.setattr(mission, "settings", replacement)
+    with pytest.raises(RuntimeError, match="adapter_config_restart_required"):
+        await ticks[0]()
+    with TestClient(app) as client:
+        response = client.post("/mission/refresh")
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "github_registry_invalid"
+    assert events == ["client", "probe", "poll-start"]
