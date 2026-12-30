@@ -14,6 +14,7 @@ import app.main as main_module
 from app.core.auth_mode import AuthMode
 from app.core.config import Settings
 from app.mission.probes import RepoProbeTarget, run_startup_probes
+from tests.mission.registry_fixtures import raw
 
 
 @dataclass
@@ -61,6 +62,7 @@ def test_disabling_probes_with_adapter_enabled_fails_startup() -> None:
             local_auth_token="x" * 60,
             base_url="http://localhost:8000",
             github_pat="ghp_example_token",
+            mc_principal_registry_json=raw(),
             github_run_startup_probes=False,
         )
     assert "GITHUB_RUN_STARTUP_PROBES" in str(exc.value)
@@ -72,6 +74,7 @@ def test_probes_enabled_config_is_accepted() -> None:
         local_auth_token="x" * 60,
         base_url="http://localhost:8000",
         github_pat="ghp_example_token",
+        mc_principal_registry_json=raw(),
         github_run_startup_probes=True,
     )
     assert settings.github_adapter_enabled is True
@@ -204,7 +207,19 @@ async def test_start_adapter_always_invokes_probes_then_polls(
     monkeypatch.setattr(main_module, "GitHubReadClient", _FakeAdapterClient)
     monkeypatch.setattr(main_module, "PollingScheduler", _FakePoller)
     monkeypatch.setattr(main_module, "run_startup_probes", fake_probes)
-    monkeypatch.setattr(main_module.settings, "github_pat", "ghp_example_token")
+    monkeypatch.setattr(
+        main_module,
+        "settings",
+        Settings(
+            _env_file=None,
+            auth_mode=AuthMode.LOCAL,
+            local_auth_token="x" * 60,
+            base_url="http://localhost:8000",
+            github_pat="ghp_example_token",
+            mc_principal_registry_json=raw(),
+            github_run_startup_probes=True,
+        ),
+    )
 
     app = FastAPI()
     await main_module._start_github_adapter(app)
@@ -225,7 +240,19 @@ async def test_start_adapter_failed_probe_closes_client_and_skips_polling(
     monkeypatch.setattr(main_module, "GitHubReadClient", _FakeAdapterClient)
     monkeypatch.setattr(main_module, "PollingScheduler", _FakePoller)
     monkeypatch.setattr(main_module, "run_startup_probes", failing_probes)
-    monkeypatch.setattr(main_module.settings, "github_pat", "ghp_example_token")
+    monkeypatch.setattr(
+        main_module,
+        "settings",
+        Settings(
+            _env_file=None,
+            auth_mode=AuthMode.LOCAL,
+            local_auth_token="x" * 60,
+            base_url="http://localhost:8000",
+            github_pat="ghp_example_token",
+            mc_principal_registry_json=raw(),
+            github_run_startup_probes=True,
+        ),
+    )
 
     app = FastAPI()
     with pytest.raises(RuntimeError, match="repository probe failed"):

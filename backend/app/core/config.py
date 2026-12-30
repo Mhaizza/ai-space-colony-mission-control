@@ -3,15 +3,27 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 from urllib.parse import urlparse
 
-from pydantic import Field, model_validator
+from pydantic import (
+    Field,
+    ModelWrapValidatorHandler,
+    PrivateAttr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import InitErrorDetails
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.auth_mode import AuthMode
 from app.core.rate_limit_backend import RateLimitBackend
-from app.mission.principal_registry import parse_principal_registry_json
+from app.mission.principal_registry import (
+    PrincipalRegistry,
+    RegistryValidationError,
+    parse_principal_registry_json,
+)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_FILE = BACKEND_ROOT / ".env"
@@ -24,6 +36,21 @@ LOCAL_AUTH_TOKEN_PLACEHOLDERS = frozenset(
         "replace-with-strong-random-token",
     },
 )
+
+
+class RegistryConfigurationError(RuntimeError):
+    """Static failure category; do not wrap a raw registry in Pydantic input_value."""
+
+    def __init__(self, category: str) -> None:
+        super().__init__(f"MC_PRINCIPAL_REGISTRY_JSON: {category}")
+
+
+def _validated_registry(raw: object, *, require_explicit: bool = False) -> PrincipalRegistry:
+    try:
+        return parse_principal_registry_json(raw, require_explicit=require_explicit)
+    except RegistryValidationError as exc:
+        # RuntimeError deliberately escapes Pydantic's raw-input ValidationError wrapper.
+        raise RegistryConfigurationError(exc.category) from None
 
 
 class Settings(BaseSettings):
@@ -61,7 +88,10 @@ class Settings(BaseSettings):
     # Retained only so that an explicit attempt to disable them is rejected
     # (there is no supported bypass). Must be true whenever GITHUB_PAT is set.
     github_run_startup_probes: bool = True
-    mc_principal_registry_json: str = ""
+    mc_principal_registry_json: str = Field(default="", repr=False, exclude=True)
+    _principal_registry: PrincipalRegistry = PrivateAttr()
+    _registry_source: str = PrivateAttr()
+    _github_transport_source: str = PrivateAttr()
     # Slice 4 retention: purge tombstoned projection records older than N days.
     # Zero or negative disables the purge entirely.
     mc_retention_tombstone_days: int = 30
@@ -131,8 +161,33 @@ class Settings(BaseSettings):
         """Adapter is active only when a server-only PAT is configured."""
         return bool(self.github_pat.strip())
 
+    @field_validator("mc_principal_registry_json", mode="before")
+    @classmethod
+    def _check_registry_input(cls, value: object) -> object:
+        # Validate the actual raw input before string coercion/type errors can echo it.
+        _validated_registry(value)
+        return value
+
+    @property
+    def principal_registry(self) -> PrincipalRegistry:
+        """Return the one validated snapshot. No runtime reparse or hot reload."""
+        source = getattr(self, "_registry_source", None)
+        if (
+            source is None
+            or self.mc_principal_registry_json != source
+            or self.github_pat != getattr(self, "_github_transport_source", None)
+            or (self.github_adapter_enabled and not source.strip())
+        ):
+            raise RegistryConfigurationError("registry_not_validated_for_adapter")
+        return self._principal_registry
+
     @model_validator(mode="after")
     def _defaults(self) -> Self:
+        self._principal_registry = _validated_registry(
+            self.mc_principal_registry_json, require_explicit=self.github_adapter_enabled
+        )
+        self._registry_source = self.mc_principal_registry_json
+        self._github_transport_source = self.github_pat
         if self.auth_mode == AuthMode.CLERK:
             if not self.clerk_secret_key.strip():
                 raise ValueError(
@@ -156,8 +211,6 @@ class Settings(BaseSettings):
             )
 
         if self.github_pat.strip():
-            # Validate principal registry JSON eagerly when adapter credentials exist.
-            parse_principal_registry_json(self.mc_principal_registry_json)
             # No startup-probe bypass: exact scope + capability probes must always
             # run before any adapter activity (ADR-23 D5, fail-closed startup).
             if not self.github_run_startup_probes:
@@ -197,6 +250,38 @@ class Settings(BaseSettings):
         if "db_auto_migrate" not in self.model_fields_set and self.environment == "dev":
             self.db_auto_migrate = True
         return self
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _redact_settings_errors(cls, value: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        try:
+            return handler(value)
+        except ValidationError as exc:
+            # Other settings failures (e.g. the unchanged D5 probe requirement)
+            # may contain the entire Settings input, including an otherwise valid
+            # registry. Replace the raw Pydantic input/context before it can escape.
+            raw_registry = (
+                value.get("mc_principal_registry_json") if isinstance(value, dict) else None
+            )
+            if not isinstance(raw_registry, str) or not raw_registry.strip():
+                raise
+            errors: list[InitErrorDetails] = []
+            for detail in exc.errors(include_input=False, include_context=False, include_url=False):
+                location = detail["loc"]
+                field = location[0] if location and location[0] in cls.model_fields else "settings"
+                if detail["msg"].startswith(
+                    "Value error, GITHUB_RUN_STARTUP_PROBES cannot be disabled"
+                ):
+                    field = "GITHUB_RUN_STARTUP_PROBES"
+                errors.append(
+                    {
+                        "type": "value_error",
+                        "loc": (field,),
+                        "input": "[REDACTED]",
+                        "ctx": {"error": ValueError("invalid settings")},
+                    }
+                )
+            raise ValidationError.from_exception_data("Settings", errors) from None
 
 
 settings = Settings()

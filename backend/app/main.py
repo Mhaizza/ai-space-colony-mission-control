@@ -33,7 +33,7 @@ from app.api.tags import router as tags_router
 from app.api.task_custom_fields import router as task_custom_fields_router
 from app.api.tasks import router as tasks_router
 from app.api.users import router as users_router
-from app.core.config import settings
+from app.core.config import RegistryConfigurationError, settings
 from app.core.error_handling import install_error_handling
 from app.core.logging import configure_logging, get_logger
 from app.core.mutation_guard import (
@@ -49,7 +49,6 @@ from app.mission.approval_reconciliation_scheduler import ApprovalReconciliation
 from app.mission.approval_triggers import evaluate_triggers
 from app.mission.github_client import GitHubReadClient
 from app.mission.polling import PollingScheduler
-from app.mission.principal_registry import parse_principal_registry_json
 from app.mission.probes import RepoProbeTarget, run_startup_probes
 from app.mission.retention import purge_tombstoned
 from app.mission.sync import GitHubSyncService, SyncConfig
@@ -459,7 +458,10 @@ async def _start_github_adapter(fastapi_app: FastAPI) -> None:
     there is no bypass. If any probe fails the client is closed and the error
     propagates, so polling never starts on an unverified token (ADR-23 D5).
     """
-    client = GitHubReadClient(token=settings.github_pat)
+    # Fail closed on any unvalidated registry before constructing an adapter client.
+    registry = settings.principal_registry
+    token = settings.github_pat
+    client = GitHubReadClient(token=token)
     try:
         repos = [
             RepoProbeTarget(
@@ -484,7 +486,6 @@ async def _start_github_adapter(fastapi_app: FastAPI) -> None:
         )
         logger.info("app.lifecycle.github_probes.ok")
 
-        registry = parse_principal_registry_json(settings.mc_principal_registry_json)
         sync_config = SyncConfig(
             project_owner=settings.github_project_owner,
             project_number=settings.github_project_number,
@@ -498,11 +499,13 @@ async def _start_github_adapter(fastapi_app: FastAPI) -> None:
         )
 
         async def _poll_tick() -> None:
+            if settings.principal_registry is not registry:
+                raise RegistryConfigurationError("registry_restart_required")
             service = GitHubSyncService(
                 client=client,
                 registry=registry,
                 config=sync_config,
-                token_for_redaction=settings.github_pat,
+                token_for_redaction=token,
             )
             async with async_session_maker() as session:
                 await service.run(session)

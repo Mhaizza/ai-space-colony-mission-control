@@ -21,16 +21,40 @@ Configure these in ignored `.env` / `backend/.env` (never commit real secrets):
 | `MC_PRINCIPAL_REGISTRY_JSON` | Server-only principal registry JSON |
 | `MUTATIONS_HARD_DISABLED` | Must remain `true` |
 
-### Principal registry example
+### Principal registry configuration (54-A schema only)
+
+Blank configuration is valid only when the GitHub adapter is disabled. An enabled
+adapter requires an explicit versioned registry, even when no principal is enrolled:
+
+```json
+{"schema_version":1,"principals":[]}
+```
+
+This empty example permits the existing read-only adapter only after the mandatory
+D5 probes; it supplies no workflow authority. A disabled adapter may retain an
+explicit valid registry inertly. Malformed nonempty input (including legacy
+unversioned JSON) fails configuration validation even with the adapter disabled.
+
+Each enrolled entry requires `github_login`, `github_actor_id`, `trust_class`,
+and an exact `custody_attestation` object. The following is a **synthetic schema
+example only**, not usable owner evidence or permission to enroll an identity:
 
 ```json
 {
+  "schema_version": 1,
   "principals": [
-    {"github_login": "Mhaizza", "trust_class": "human"},
-    {"github_login": "reviewer-bot", "trust_class": "reviewer"},
     {
-      "github_login": "cursor-bot",
+      "github_login": "fixture-worker",
+      "github_actor_id": 101,
       "trust_class": "worker",
+      "custody_attestation": {
+        "attestation_reference": "fixture-reference",
+        "attested_at": "2025-01-01T00:00:00Z",
+        "attested_by": "fixture-external-owner",
+        "credential_epoch": "fixture-epoch",
+        "credential_class": "worker",
+        "isolated": true
+      },
       "worker_identity": "cursor",
       "allowed_roles": ["technical-director"],
       "declarable_identities": ["cursor"]
@@ -38,6 +62,15 @@ Configure these in ignored `.env` / `backend/.env` (never commit real secrets):
   ]
 }
 ```
+
+Only Workers may specify the three worker fields. Actual IDs and metadata must be
+provided and independently verified by the Human owner; do not invent them or
+copy a fixture. Metadata validation does **not** establish custody, historical
+record admission, or effective authority. Never put keys, tokens, paths, or URLs
+in those identifiers. Configuration is a validated, immutable runtime registry
+snapshot; changing configuration or the transport credential requires a restart
+with the existing mandatory D5 probes. 54-A alone does not authorize live
+enrollment, machine-effective approvals, deployment, or PR2.
 
 ## Manual refresh
 

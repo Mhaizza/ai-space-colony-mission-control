@@ -10,11 +10,10 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.api.deps import require_user_auth
 from app.core.auth import AuthContext
-from app.core.config import settings
+from app.core.config import RegistryConfigurationError, settings
 from app.db.session import get_session
 from app.mission import read_service
 from app.mission.github_client import GitHubReadClient
-from app.mission.principal_registry import parse_principal_registry_json
 from app.mission.sync import GitHubSyncService, SyncConfig
 from app.schemas.mission import (
     MissionAuditSummary,
@@ -67,8 +66,17 @@ async def refresh_mission_projection(
             },
         )
 
+    try:
+        registry = settings.principal_registry
+    except RegistryConfigurationError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "github_registry_invalid",
+                "message": "GitHub principal registry is not validated.",
+            },
+        ) from None
     token = settings.github_pat
-    registry = parse_principal_registry_json(settings.mc_principal_registry_json)
     client = GitHubReadClient(token=token)
     try:
         service = GitHubSyncService(
